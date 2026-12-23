@@ -24,7 +24,7 @@ cd examples/site
 blood run        # http://localhost:8099
 ```
 
-It has a home page, htmx search and Markdown posts.
+It has a home page, htmx search and Markdown posts, styled with Tailwind and Basecoat from a CDN.
 
 ## What you get
 
@@ -33,9 +33,21 @@ It has a home page, htmx search and Markdown posts.
 - **`hyper.respond(req, body, { b => layout(b) })`** sends only `body` to htmx and the whole layout to a browser. Boosted links and history restores get the whole page.
 - **`hyper.document(title, head, body)`** is a complete HTML page.
 - **`hyper.query(req, "q")`** and **`hyper.form_value(req, "name")`** read one value.
-- **`hyper.cdn.htmx()`**, **`hyper.cdn.tailwind()`** and **`hyper.cdn.basecoat()`** are pinned CDN tags.
+- **`hyper.cdn.htmx()`** is the htmx script tag, at a pinned version.
 
 Routing, static files, cookies and SSE come from Blood's own [`http`](https://github.com/anomalyco/blood/tree/HEAD/pkg/http) package.
+
+## Styling
+
+Hyperblood has no CSS or UI components and doesn't favour any. To use a framework, put its tags in the page's `head`:
+
+```rust
+let head: Vec<hyper.Html> = [
+    hyper.cdn.htmx(),
+    hyper.html"<link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/basecoat-css@1.5.2/dist/basecoat.cdn.min.css'>",
+]
+hyper.document("My page", head, body)
+```
 
 ## Escaping
 
@@ -64,7 +76,7 @@ Package {
     entry: "myapp.main"
     toolchain: "0.0.19"
     deps: [
-        Dep { name: "hyper", source: .Git { url: "https://github.com/rian-dolphin/hyperblood.git", tag: "v0.1.1" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "hyper", source: .Git { url: "https://github.com/rian-dolphin/hyperblood.git", branch: "main" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
@@ -85,7 +97,7 @@ blood check && blood test && blood lint
 ```
 
 - `src/html/`: the `hyper.html"..."` literal and element functions
-- `src/page/`: whole documents and CDN tags
+- `src/page/`: whole documents and the htmx tag
 - `src/http/`: responses and request values
 - `examples/site/`: a small app that uses the library
 
@@ -93,7 +105,7 @@ Every file under `src/` declares `namespace hyper`, so moving one doesn't change
 
 ## Not here yet
 
-Live reload, typed page routes, sessions and toasts.
+Live reload, typed page routes and sessions.
 
 ## Credits
 

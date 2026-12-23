@@ -2,6 +2,10 @@
 
 Each release lists the Blood version it was tested with. Before 1.0, any release can change the API.
 
+## Unreleased
+
+- Removed `hyper.cdn.tailwind` and `hyper.cdn.basecoat`: Hyperblood doesn't favour a CSS framework. Put the tags in your page's `head` instead.
+
 ## 0.1.1 (2026-12-23)
 
 Blood 0.0.19.

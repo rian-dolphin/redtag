@@ -1,17 +1,7 @@
-/// Pinned CDN tags.
+/// The htmx script tag. CSS and UI frameworks are left to the app: add their tags to `head`.
 namespace hyper
 
 /// The htmx script tag, pinned.
 pub fn hyper.cdn.htmx() -> Html {
     raw("<script src=\"https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js\"></script>")
-}
-
-/// Tailwind's in-browser build, pinned. Handy while designing; compile a stylesheet for production.
-pub fn hyper.cdn.tailwind() -> Html {
-    raw("<script src=\"https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5\"></script>")
-}
-
-/// Basecoat's prebuilt stylesheet, pinned.
-pub fn hyper.cdn.basecoat() -> Html {
-    raw("<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/basecoat-css@1.5.2/dist/basecoat.cdn.min.css\">")
 }
