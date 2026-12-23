@@ -1,0 +1,61 @@
+/// Reading typed values out of a URL or a form, and writing them back into links.
+namespace hyper
+
+/// A value that was missing or didn't parse. `in_path` tells a wrong address (404) from a bad query (400).
+@derive(Eq, Show)
+pub struct BadValue {
+    pub name: str
+    pub in_path: bool = false
+}
+
+/// A type that can sit in a URL or a form field. Implement it to use your own.
+pub trait Value {
+    /// Reads the text called `name`; `.None` means it wasn't sent.
+    fn read(raw: Option<str>, name: str) -> Self from {} fails { BadValue }
+    /// The text for a link, or `.None` to leave it out.
+    fn show(x: Self) -> Option<str>
+}
+
+priv fn bad(name: str) -> BadValue { BadValue { name: name.clone() } }
+
+impl Value for str {
+    fn read(raw: Option<str>, name: str) -> str fails { BadValue } { raw.clone() ?? fail bad(name) }
+    fn show(x: str) -> Option<str> { .Some(x.clone()) }
+}
+
+impl Value for u64 {
+    fn read(raw: Option<str>, name: str) -> u64 fails { BadValue } {
+        let .Some(s) = raw else { fail bad(name) }
+        std.num.parse_u64(s) catch { _ => fail bad(name) }
+    }
+    fn show(x: u64) -> Option<str> { .Some("$x") }
+}
+
+impl Value for i64 {
+    fn read(raw: Option<str>, name: str) -> i64 fails { BadValue } {
+        let .Some(s) = raw else { fail bad(name) }
+        std.num.parse_i64(s) catch { _ => fail bad(name) }
+    }
+    fn show(x: i64) -> Option<str> { .Some("$x") }
+}
+
+/// A checkbox or a flag: missing is `false`.
+impl Value for bool {
+    fn read(raw: Option<str>, name: str) -> bool fails { BadValue } {
+        match raw ?? "" {
+            "" | "false" | "0" | "off" => false
+            "true" | "1" | "on" => true
+            _ => fail bad(name)
+        }
+    }
+    fn show(x: bool) -> Option<str> { if x { .Some("true") } else { .None } }
+}
+
+/// Optional: missing and empty both read as `.None`, since browsers send empty form fields.
+impl<T: Value> Value for Option<T> {
+    fn read(raw: Option<str>, name: str) -> Option<T> fails { BadValue } {
+        if (raw ?? "") == "" { return .None }
+        .Some(Value.read<T>(raw, name)?)
+    }
+    fn show(x: Option<T>) -> Option<str> { if x is .Some(v) { Value.show<T>(v) } else { .None } }
+}

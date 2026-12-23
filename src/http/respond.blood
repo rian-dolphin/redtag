@@ -29,3 +29,21 @@ priv fn pick(encoded: [u8], name: str) -> str {
     let text = std.bytes.to_str(encoded) ?? ""
     http.Form.get_cloned(http.Form.parse(text), name) ?? ""
 }
+
+/// Sends the browser to `url` after a form is handled. htmx gets its own header, so the whole page
+/// moves rather than the target being swapped for it.
+pub fn redirect(req: http.Request, url: str) -> http.Response {
+    if wants_fragment(req) {
+        http.Response.empty(200).with_header("HX-Redirect", url)
+    } else {
+        http.Response.empty(303).with_header("Location", url)
+    }
+}
+
+/// The `i`th value in the path, decoded: `a b` for `/a%20b`. `req.param` gives the text as it was sent.
+pub fn path_value(req: http.Request, i: u64) -> Option<str> {
+    let .Some(raw) = req.param(i) else { return .None }
+    let text = ""
+    std.url.decode_component(raw, mut text) catch { std.Malformed { .. } => return .None }
+    .Some(text)
+}

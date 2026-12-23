@@ -1,0 +1,27 @@
+namespace hyper
+
+@derive(hyper.Form)
+struct NewPost { title: str, year: Option<u64>, copies: u64, draft: bool }
+
+fn sent(body: str) -> FormData { FormData { pairs: http.Form.parse(body) } }
+
+test "a good form becomes the struct" {
+    let form = sent("title=A+%26+B&year=&copies=3&draft=on")
+    let .Some(post) = form.into<NewPost>() else { assert false; return }
+    assert post.title == "A & B" && post.year is .None && post.copies == 3 && post.draft
+}
+
+test "a bad form says what is wrong with every field and keeps what was typed" {
+    let form = sent("title=Hi&year=soon")
+    assert form.into<NewPost>() is .None
+    assert form.error("title") == "" && form.error("year") == "Not valid" && form.error("copies") == "Required"
+    assert form.value("year") == "soon"
+}
+
+test "the page can add its own rules" {
+    let form = sent("title=&copies=1")
+    if form.value("title") == "" { form.fail("title", "Give it a title") }
+    assert form.into<NewPost>() is .None && form.error("title") == "Give it a title"
+}
+
+test "a group of checkboxes is read in order" { assert sent("tag=a&x=1&tag=b").all("tag") == ["a", "b"] }

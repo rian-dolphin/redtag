@@ -1,0 +1,244 @@
+/// The list of an app's pages. One function names every path beside the page that answers it:
+///
+///     layer Site: hyper.Pages needs { Db } {
+///         fn routes(mut r: hyper.Routes) {
+///             r.get("/", home)
+///             r.get("/about/{who}", about)
+///             r.at(show_post)
+///             r.mount("/docs") { r => docs_routes(mut r) }
+///         }
+///     }
+///
+/// The function runs once at startup to collect the paths, and again for each request to run the one
+/// page that matched, which is how a page can use services. Blood's router does the matching, so the
+/// order of the list doesn't matter. Don't make the list depend on anything that changes.
+namespace hyper
+
+/// An app's pages. It runs on several threads at once, so the services it needs must be `shareable`.
+pub shareable service Pages {
+    fn routes(mut r: Routes)
+    /// The page for an address that has none (404), a method it doesn't take (405) or a bad query value (400).
+    fn missing(_req: http.Request, status: u16) -> http.Response { http.Response.status(status) }
+}
+
+/// What a page function can ask for: the request, the one value in its path, or both as a pair.
+pub trait Input {
+    fn read(req: http.Request) -> Option<Self> from {}
+    /// How many path values it takes, or `.None` when it reads them itself.
+    fn takes() -> Option<u64>
+}
+
+impl Input for http.Request {
+    fn read(req: http.Request) -> Option<http.Request> { .Some(req.clone()) }
+    fn takes() -> Option<u64> { .None }
+}
+
+impl Input for str {
+    fn read(req: http.Request) -> Option<str> { path_value(req, 0) }
+    fn takes() -> Option<u64> { .Some(1) }
+}
+
+impl Input for u64 {
+    fn read(req: http.Request) -> Option<u64> { (try Value.read<u64>(path_value(req, 0), "")).ok() }
+    fn takes() -> Option<u64> { .Some(1) }
+}
+
+impl<A: Input> Input for (http.Request, A) {
+    fn read(req: http.Request) -> Option<(http.Request, A)> {
+        let .Some(a) = A.read(req) else { return .None }
+        .Some((req.clone(), move a))
+    }
+    fn takes() -> Option<u64> { A.takes() }
+}
+
+/// What a page function can return. `.None` shows the app's 404 page.
+pub trait Reply { fn reply(move x: Self) -> Option<http.Response> }
+
+impl Reply for http.Response { fn reply(move x: http.Response) -> Option<http.Response> { .Some(x) } }
+impl Reply for Html { fn reply(move x: Html) -> Option<http.Response> { .Some(hyper.reply(move x)) } }
+impl<T: Reply> Reply for Option<T> {
+    fn reply(move x: Option<T>) -> Option<http.Response> { match move x { .Some(v) => T.reply(move v), .None => .None } }
+}
+
+/// One listed page.
+pub struct Route {
+    pub method: http.Method
+    pub path: str
+    /// The guards around it, outermost first.
+    pub guards: Vec<str>
+    pub streams: bool = false
+    /// Why it can't be served, or "".
+    pub problem: str = ""
+}
+
+/// The list being built, or being searched for the page to run.
+pub struct Routes {
+    priv next: u32 = 0
+    /// The page to run; `.None` while collecting.
+    priv want: Option<u32> = .None
+    priv req: Option<http.Request> = .None
+    priv out: Option<http.Response> = .None
+    priv status: u16 = 404
+    priv found: Vec<Route> = []
+    priv prefix: str = ""
+    priv guards: Vec<str> = []
+    /// Only counting, to learn which pages a guard covers.
+    priv counting: bool = false
+    /// The matched page streams. `stream` is set on the pass that should run it.
+    priv streaming: bool = false
+    priv stream: Option<Stream> = .None
+}
+
+/// Moves past one page. Answers whether it is the one to run.
+priv fn Routes.turn(mut r: Routes, method: http.Method, move path: str, takes: Option<u64>, streams: bool = false, move problem: str = "") -> bool {
+    let id = r.next
+    r.next += 1
+    if r.counting { return false }
+    if r.want is .Some(want) { return want == id }
+    if takes is .Some(n) {
+        let holes = count_holes(path)
+        if holes != n { problem = "the path has $holes values but its page takes $n" }
+    }
+    r.found.push(Route { method, path, guards: r.guards.clone(), streams, problem })
+    false
+}
+
+/// `path` under the mounts around it. A mount's own "/" is the mount's address, without a slash.
+priv fn Routes.under(r: Routes, path: str) -> str {
+    if r.prefix == "" { path.clone() } else if path == "/" { r.prefix.clone() } else { "${r.prefix}$path" }
+}
+
+/// Lists a page for any method.
+pub fn Routes.on<A: Input, R: Reply>(mut r: Routes, method: http.Method, path: str, page: A -> R) {
+    let full = r.under(path)
+    if !r.turn(method, full, A.takes()) { return }
+    let .Some(req) = std.mem.replace(mut r.req, .None) else { return }
+    if A.read(req) is .Some(input) { r.out = R.reply(page(input)) }
+}
+
+pub fn Routes.get<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Get, path, page) }
+pub fn Routes.post<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Post, path, page) }
+pub fn Routes.put<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Put, path, page) }
+pub fn Routes.patch<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Patch, path, page) }
+pub fn Routes.delete<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Delete, path, page) }
+
+/// Lists a page whose address is a `hyper.Path` type, for any method.
+pub fn Routes.on_at<P: Path, R: Reply>(mut r: Routes, method: http.Method, page: (http.Request, P) -> R) {
+    let path = P.pattern()
+    let problem = if r.prefix != "" && !path.starts_with(r.prefix) {
+        "it is listed under ${r.prefix}, so its address should start with that"
+    } else { "" }
+    if !r.turn(method, path, .None, false, problem) { return }
+    let .Some(req) = std.mem.replace(mut r.req, .None) else { return }
+    match (try P.read(req)) {
+        .Ok(at) => r.out = R.reply(page(req, at))
+        .Err(e) => r.status = if e.in_path { 404 } else { 400 }
+    }
+}
+
+pub fn Routes.at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Get, page) }
+pub fn Routes.post_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Post, page) }
+pub fn Routes.put_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Put, page) }
+pub fn Routes.patch_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Patch, page) }
+pub fn Routes.delete_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Delete, page) }
+
+/// Lists a page that sends its answer a piece at a time (see `hyper.Stream`).
+pub fn Routes.stream(mut r: Routes, method: http.Method, path: str, page: (http.Request, Stream) -> ()) {
+    let full = r.under(path)
+    if !r.turn(method, full, .None, true) { return }
+    r.streaming = true
+    let .Some(stream) = r.stream else { return }
+    let .Some(req) = std.mem.replace(mut r.req, .None) else { return }
+    page(req, stream)
+}
+
+/// Puts `prefix` in front of the paths listed in `body`.
+pub fn Routes.mount(mut r: Routes, prefix: str, body: (mut Routes) -> ()) {
+    let outer = r.prefix.clone()
+    r.prefix = "$outer$prefix"
+    body(mut r)
+    r.prefix = outer
+}
+
+/// Runs `check` before any page listed in `body`. An answer from it is sent instead of the page.
+pub fn Routes.guard(mut r: Routes, name: str, check: http.Request -> Option<http.Response>, body: (mut Routes) -> ()) {
+    if r.counting { body(mut r); return }
+    let .Some(want) = r.want else {
+        r.guards.push(name.clone())
+        body(mut r)
+        let _ = r.guards.pop() ?? ""
+        return
+    }
+    let first = r.next
+    r.counting = true
+    body(mut r)
+    r.counting = false
+    if want < first || want >= r.next { return }
+    let refusal: Option<http.Response> = if r.req is .Some(req) { check(req) } else { .None }
+    if refusal is .Some(_) { r.out = refusal; return }
+    r.next = first
+    body(mut r)
+}
+
+/// Every page the app lists, for tests such as "only these pages are open to everyone".
+pub fn list_routes() -> Vec<Route> needs { Pages } {
+    let r = Routes {}
+    Pages.routes(mut r)
+    r.found
+}
+
+/// The first thing wrong with the app's list, or "". One line tests them all:
+/// `assert hyper.route_problem() == ""`.
+pub fn route_problem() -> str needs { Pages } {
+    let b = http.RouterBuilder.new()
+    try {
+        add_routes(mut b)?
+        let _ = b.compile()?
+        ""
+    } catch {
+        e => "$e"
+    }
+}
+
+/// Adds every page to `b`, numbered in list order. All of them run on a worker thread.
+priv fn add_routes(mut b: http.RouterBuilder) needs { Pages } fails { http.RouteConflict } {
+    let rows = list_routes()
+    for i in 0..rows.len() {
+        let row = rows[i]
+        if row.problem != "" {
+            fail http.RouteConflict.InvalidPattern { index: i, path: row.path.clone(), reason: row.problem.clone() }
+        }
+        b.add_with_plan(row.method, row.path, i.to_u32(), .Worker {})?
+    }
+}
+
+/// Runs the page numbered `id`.
+priv fn run_page(id: u32, req: http.Request, stream: Option<Stream> = .None) -> Routes needs { Pages } {
+    let r = Routes { want: .Some(id), req: .Some(req.clone()), stream }
+    Pages.routes(mut r)
+    r
+}
+
+/// The app's page for `status`, sent with that status.
+priv fn missing_page(req: http.Request, status: u16) -> http.Response needs { Pages } {
+    let http.Response { status: _, content_type, headers, body } = Pages.missing(req, status)
+    http.Response { status, content_type, headers, body }
+}
+
+/// The answer when no page matched: the app's page, plus `Allow` on a 405.
+priv fn unmatched_page(req: http.Request, answer: http.Response) -> http.Response needs { Pages } {
+    let res = missing_page(req, answer.status)
+    if answer.header("Allow") is .Some(allow) { res.with_header("Allow", allow) } else { res }
+}
+
+/// Your pages as a plain `http.App`, to call from tests with `http.call(.Get, "/")`. It runs them on the
+/// calling thread and can't stream; `hyper.serve` is the real server.
+pub layer App: http.App needs { Pages } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return unmatched_page(req, answer) }
+        let r = run_page(req.route_id, req)
+        if r.streaming { return http.Response.status(501) }
+        r.out ?? missing_page(req, r.status)
+    }
+}

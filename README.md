@@ -33,22 +33,101 @@ It has a home page, htmx search and Markdown posts, styled with Tailwind and Bas
 - **`hyper.respond(req, body, { b => layout(b) })`** sends only `body` to htmx and the whole layout to a browser. Boosted links and history restores get the whole page.
 - **`hyper.document(title, head, body)`** is a complete HTML page.
 - **`hyper.query(req, "q")`** and **`hyper.form_value(req, "name")`** read one value.
+- **`hyper.redirect(req, url)`** moves the browser on after a form, with or without htmx.
 - **`hyper.cdn.htmx()`** is the htmx script tag, at a pinned version.
 
-Routing, static files, cookies and SSE come from Blood's own [`http`](https://github.com/anomalyco/blood/tree/HEAD/pkg/http) package.
+Static files and cookies come from Blood's own [`http`](https://github.com/anomalyco/blood/tree/HEAD/pkg/http) package.
 
-## Live reload
+## Pages and routes
 
-Two lines in `main` turn it on:
+One function lists the app's pages, each path beside the function that answers it:
 
 ```rust
-pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, Site, hyper.dev.Reload } {
-        if hyper.dev.run("myapp.main") { return }
-        http.serve(8099)?
+layer Site: hyper.Pages needs { Db } {
+    fn routes(mut r: hyper.Routes) {
+        r.get("/", home)               // fn home(req: http.Request) -> hyper.Html
+        r.get("/about/{who}", about)   // fn about(who: str) -> hyper.Html
+        r.at(show_post)                // its address is a type, see below
+        r.mount("/docs") { r => docs_routes(mut r) }
+
+        r.guard("signed in", { req => signed_in(req) }) { r =>
+            r.get("/dashboard", dashboard)
+        }
     }
 }
 ```
+
+- **A page function** takes the request, the one value in its path, or both as a pair: `(http.Request, str)`. It returns `hyper.Html`, an `http.Response`, or an `Option` of either, where `.None` shows the 404 page.
+- **Order doesn't matter.** Fixed paths beat values, and two pages at one address stop the app from starting.
+- **`mount`** puts a prefix in front of a group. Split a big app by giving each part its own function.
+- **`guard`** runs a check before every page in its group. The check returns `.None` to let the request through, or a response to send instead.
+- **`fn missing(req, status)`** in the same layer is the app's page for 404, 405 and 400.
+- Catch-alls are `/files/*rest`, and a value can have text around it: `/icon{size}.png`.
+
+### Addresses as types
+
+For a page with several values, or one you link to, give its address a type:
+
+```rust
+@derive(hyper.Path)
+@hyper.Path(at: "/blog/{slug}")
+struct PostAt { slug: str, page: Option<u64> }
+
+fn show_post(req: http.Request, at: PostAt) -> Option<hyper.Html> needs { Db } { ... }
+
+PostAt { slug: "hello", page: .Some(2) }.url()   // "/blog/hello?page=2"
+```
+
+Fields named in the path come from the path, and the rest from the query string. A name in the path with no matching field doesn't compile. `at` is always the whole path, even inside a `mount`.
+
+### Forms
+
+```rust
+@derive(hyper.Form)
+struct NewPost { title: str, year: Option<u64> }
+
+fn create(req: http.Request) -> http.Response needs { Db } {
+    let form = hyper.read_form(req)
+    let .Some(post) = form.into<NewPost>() else { return new_post_page(req, form) }
+    hyper.redirect(req, PostAt { slug: Db.add(post), page: .None }.url())
+}
+```
+
+`form.error("year")` and `form.value("year")` give the message and what was typed, to show the form again. `form.fail("title", "Too long")` adds your own message. File uploads aren't supported yet.
+
+### Streaming
+
+```rust
+r.stream(.Get, "/answer/{id}", answer)
+
+fn answer(req: http.Request, stream: hyper.Stream) needs { Ai, hyper.Streams } {
+    ...
+    if !stream.event("token", hyper.t(word)) { return }   // the browser has gone
+}
+```
+
+These are server-sent events, for htmx's SSE extension.
+
+### Serving
+
+```rust
+pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Streams.Live, Site } {
+        if hyper.dev.run("myapp.main") { return }
+        hyper.serve(8099)?
+    }
+}
+```
+
+Pages run on 4 worker threads and streams on 4 more; `hyper.ServeOptions` changes that. A slow page holds up others only once every worker is busy. Because pages run at the same time, the services they use must be `shareable`.
+
+### Testing
+
+`provide { Site, hyper.App }` lets a test call pages with `http.call(.Get, "/")`. `assert hyper.route_problem() == ""` checks the whole list, and `hyper.list_routes()` gives each page with its guards, to test that nothing private was left open.
+
+## Live reload
+
+`hyper.dev.run` in `main`, as above, turns it on:
 
 ```sh
 blood run -- dev   # rebuilds, restarts and refreshes the page when you save
@@ -57,7 +136,7 @@ blood run          # just runs the app
 
 If a build fails, the errors appear in the terminal and the last working version keeps running. State held in memory is lost on each restart.
 
-It watches Blood source, HTML, CSS, JavaScript, Markdown, SVG, TOML and YAML in the current folder. To watch others, pass them too: `hyper.dev.run("myapp.main", ["../shared"])`. Without `dev`, both lines do nothing, so they can stay in place in production.
+It watches Blood source, HTML, CSS, JavaScript, Markdown, SVG, TOML and YAML in the current folder. To watch others, pass them too: `hyper.dev.run("myapp.main", ["../shared"])`. Without `dev` it does nothing, so it can stay in place in production.
 
 ## Styling
 
@@ -120,7 +199,8 @@ blood check && blood test && blood lint
 
 - `src/html/`: the `hyper.html"..."` literal and element functions
 - `src/page/`: whole documents and the htmx tag
-- `src/http/`: responses and request values
+- `src/routing/`: the page list, typed addresses and the server
+- `src/http/`: responses, request values and forms
 - `src/dev/`: live reload
 - `examples/site/`: a small app that uses the library
 
@@ -128,7 +208,7 @@ Every file under `src/` declares `namespace hyper`, so moving one doesn't change
 
 ## Not here yet
 
-Typed page routes and sessions.
+Sessions and file uploads.
 
 ## Credits
 

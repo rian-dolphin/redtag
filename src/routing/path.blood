@@ -1,0 +1,119 @@
+/// A page's address as a type: one struct gives its path, its typed values and links to it.
+///
+///     @derive(hyper.Path)
+///     @hyper.Path(at: "/blog/{slug}")
+///     struct PostAt { slug: str, page: Option<u64> }
+///
+/// Fields named in braces come from the path and the rest from the query string. `at` is always the
+/// whole path, even inside `Routes.mount`, so a link never depends on where the page is listed.
+namespace hyper
+
+pub struct PathAttrs { pub at: str = "" }
+
+@deriver(hyper.derive_path, attrs: PathAttrs, uses: [hyper.internal.take, hyper.internal.fill])
+pub trait Path {
+    /// The path as the router reads it.
+    fn pattern() -> str
+    fn read(req: http.Request) -> Self from {} fails { BadValue }
+    /// A link to this address, with its values encoded.
+    fn url(x: Self) -> str
+}
+
+/// The value called `name`, from the path when `pattern` has it and from the query when not.
+pub fn hyper.internal.take<T: Value>(req: http.Request, pattern: str, name: str) -> T from {} fails { BadValue } {
+    let at: u64 = 0
+    for seg in pattern.split("/") {
+        let found = seg == "*$name" || seg.contains("{$name}")
+        if found {
+            return Value.read<T>(path_value(req, at), name) catch { _ => fail BadValue { name: name.clone(), in_path: true } }
+        }
+        if seg.contains("{") || seg.starts_with("*") { at += 1 }
+    }
+    let raw = std.bytes.to_str(req.query()) ?? ""
+    Value.read<T>(http.Form.get_cloned(http.Form.parse(raw), name), name)?
+}
+
+/// Puts one value into the link being built.
+pub fn hyper.internal.fill<T: Value>(url: str, name: str, x: T) -> str {
+    let .Some(v) = Value.show<T>(x) else { return url.clone() }
+    let safe = ""
+    std.url.encode_component(mut safe, v)
+    let hole = "{$name}"
+    if url.contains(hole) { return url.replace(hole, safe) }
+    let rest = "/*$name"
+    if url.ends_with(rest) {
+        let base: view str = url[..url.len() - rest.len()]
+        // A catch-all keeps its slashes.
+        return "$base/${safe.replace("%2F", "/")}"
+    }
+    let sep = if url.contains("?") { "&" } else { "?" }
+    "$url$sep$name=$safe"
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_path(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        build_path(s)?
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}
+
+priv fn build_path(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
+    let take = std.meta.declared_use(s, "hyper.internal.take")?
+    let fill = std.meta.declared_use(s, "hyper.internal.fill")?
+    let path = std.meta.attr_str(std.meta.def_attrs(s, s.target), "at", "")?
+    if !path.starts_with("/") {
+        fail std.meta.Refused { field: "", reason: "give the address: @hyper.Path(at: \"/...\")" }
+    }
+    let fields = std.meta.Schema.fields(s)
+    for seg in path.split("/") {
+        let name = hole_name(seg)
+        if name != "" && !fields.any({ f => f.name == name }) {
+            fail std.meta.Refused { field: "", reason: "$path has {$name} but the struct has no field called $name" }
+        }
+    }
+    let b = std.meta.builder(s)
+    let pattern = std.meta.str_lit(mut b, path)
+    let input = std.meta.param(mut b, 0u32)
+    let url = std.meta.str_lit(mut b, path)
+    let inits: Vec<std.meta.FieldInit> = []
+    // Path values go in first: a query value could otherwise be appended before a later hole.
+    for in_path in [true, false] {
+        for f in fields {
+            if path_has(path, f.name) != in_path { continue }
+            let name = std.meta.str_lit(mut b, f.name)
+            let value = std.meta.field_expr(mut b, input, f.name)
+            url = quote { $fill::<$(f.ty)>($url, $name, $value) }
+        }
+    }
+    for f in fields {
+        let name = std.meta.str_lit(mut b, f.name)
+        inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $take::<$(f.ty)>($input, $pattern, $name)? } })
+    }
+    let made = std.meta.push_expr(mut b, std.meta.ExprNode.StructInit { ty: s.target, type_args: [], fields: inits })
+    std.meta.emit(b, [
+        std.meta.ImplFn { name: "pattern", overflow: .Default, body: pattern },
+        std.meta.ImplFn { name: "read", overflow: .Default, body: made },
+        std.meta.ImplFn { name: "url", overflow: .Default, body: url },
+    ])
+}
+
+/// The value name in one path segment: `slug` for `{slug}` and `*slug`, or "" for plain text.
+priv fn hole_name(seg: str) -> str {
+    if seg.starts_with("*") { return seg.replace("*", "") }
+    let open = seg.find("{") ?? return ""
+    let close = seg.find("}") ?? return ""
+    if close <= open { return "" }
+    let name: view str = seg[open + 1..close]
+    name.to_owned()
+}
+
+priv fn path_has(path: str, name: str) -> bool { path.split("/").any({ seg => hole_name(seg) == name }) }
+
+/// How many values `path` has.
+priv fn count_holes(path: str) -> u64 {
+    let n: u64 = 0
+    for seg in path.split("/") { if hole_name(seg) != "" { n += 1 } }
+    n
+}

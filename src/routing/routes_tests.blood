@@ -1,0 +1,150 @@
+namespace hyper
+
+shareable service Users { fn who(req: http.Request) -> Option<str> }
+layer Users.ByHeader: Users { fn who(req: http.Request) -> Option<str> { req.header("X-User") } }
+
+@derive(hyper.Path)
+@hyper.Path(at: "/papers/{exam}/{subject}/pack/{variant}")
+struct PackAt { exam: str, subject: str, variant: u64, page: Option<u64> }
+
+@derive(hyper.Path)
+@hyper.Path(at: "/chat/{id}/delete")
+struct DeleteChatAt { id: u64 }
+
+@derive(hyper.Path)
+@hyper.Path(at: "/files/*rest")
+struct FileAt { rest: str }
+
+fn page(_req: http.Request) -> Html { hyper.t("page") }
+fn one(x: str) -> Html { hyper.t("one $x") }
+fn number(n: u64) -> Html { hyper.t("n ${n + 1}") }
+fn both(input: (http.Request, str)) -> Html {
+    let (req, x) = input
+    hyper.t("$x ${hyper.query(req, "q")}")
+}
+fn maybe(x: str) -> Option<Html> { if x == "yes" { .Some(hyper.t("found")) } else { .None } }
+fn pack(_req: http.Request, at: PackAt) -> Html { hyper.t(at.url()) }
+fn file(_req: http.Request, at: FileAt) -> Html { hyper.t(at.rest) }
+fn delete_chat(req: http.Request, at: DeleteChatAt) -> Html needs { Users } { hyper.t("${Users.who(req) ?? ""} deleted ${at.id}") }
+
+fn signed_in(req: http.Request) -> Option<http.Response> needs { Users } {
+    if Users.who(req) is .Some(_) { .None } else { .Some(hyper.redirect(req, "/login")) }
+}
+fn admin_only(req: http.Request) -> Option<http.Response> needs { Users } {
+    if (Users.who(req) ?? "") == "boss" { .None } else { .Some(http.Response.status(404)) }
+}
+fn blog_routes(mut r: Routes) {
+    r.get("/", page)
+    r.get("/feed.xml") { _: http.Request => http.Response.text(200, "feed") }
+    r.get("/{slug}", one)
+}
+
+layer Big: Pages needs { Users } {
+    fn routes(mut r: Routes) {
+        r.get("/", page)
+        r.get("/n/{n}", number)
+        r.get("/both/{x}", both)
+        r.get("/maybe/{x}", maybe)
+        r.at(pack)
+        r.at(file)
+        r.mount("/blog") { r => blog_routes(mut r) }
+        r.get("/touch-icon{suffix}.png", one)
+        r.guard("signed in", { req => signed_in(req) }) { r =>
+            r.get("/dashboard", page)
+            r.post_at(delete_chat)
+            r.guard("admin", { req => admin_only(req) }) { r => r.mount("/admin") { r => r.get("/", page) } }
+        }
+        r.post("/", page)
+        r.get("/login", page)
+    }
+    fn missing(_req: http.Request, status: u16) -> http.Response { hyper.reply(hyper.t("sorry $status")) }
+}
+
+fn call(method: http.Method, path: str, user: str = "") -> http.Response needs { http.App } {
+    http.call(method, path, if user == "" { "" } else { "X-User: $user\r\n" })
+}
+fn ask(path: str, user: str = "") -> str needs { http.App } {
+    let res = call(.Get, path, user)
+    "${res.status} ${std.bytes.to_str(res.body.as_bytes()) ?? ""}"
+}
+
+test "pages get what they ask for" {
+    provide { Users.ByHeader, Big, App } {
+        assert ask("/") == "200 page" && ask("/n/4") == "200 n 5" && ask("/both/me?q=1") == "200 me 1"
+        assert ask("/maybe/yes") == "200 found" && ask("/touch-icon-120.png") == "200 one -120"
+        assert ask("/files/a/b.txt") == "200 a/b.txt"
+    }
+}
+
+test "misses use the app's page: 404 for a bad address, 400 for a bad query, 405 with Allow" {
+    provide { Users.ByHeader, Big, App } {
+        assert ask("/nope") == "404 sorry 404" && ask("/maybe/no") == "404 sorry 404"
+        assert ask("/n/x") == "404 sorry 404" && ask("/papers/lc/maths/pack/x") == "404 sorry 404"
+        assert ask("/papers/lc/maths/pack/2?page=x") == "400 sorry 400"
+        let wrong = call(.Delete, "/")
+        assert wrong.status == 405 && (wrong.header("Allow") ?? "").contains("GET")
+    }
+}
+
+test "links are encoded and lead back to the same values" {
+    provide { Users.ByHeader, Big, App } {
+        let at = PackAt { exam: "l&c", subject: "a b?", variant: 2, page: .Some(3) }
+        assert at.url() == "/papers/l%26c/a%20b%3F/pack/2?page=3"
+        assert ask(at.url()) == "200 /papers/l%26c/a%20b%3F/pack/2?page=3"
+        assert PackAt { exam: "a", subject: "b", variant: 1, page: .None }.url() == "/papers/a/b/pack/1"
+        assert FileAt { rest: "a b/c" }.url() == "/files/a%20b/c"
+        assert PackAt { exam: "{subject}", subject: "x", variant: 1, page: .None }.url() == "/papers/%7Bsubject%7D/x/pack/1"
+    }
+}
+
+test "a mount puts its prefix in front, and fixed paths beat values" {
+    provide { Users.ByHeader, Big, App } {
+        assert ask("/blog") == "200 page" && ask("/blog/feed.xml") == "200 feed" && ask("/blog/hi") == "200 one hi"
+    }
+}
+
+test "a guard covers its whole group and nothing else" {
+    provide { Users.ByHeader, Big, App } {
+        assert call(.Get, "/dashboard").status == 303 && ask("/dashboard", "ann") == "200 page"
+        assert call(.Post, "/chat/7/delete").status == 303 && call(.Post, "/chat/7/delete", "ann").status == 200
+        assert call(.Get, "/admin").status == 303 && call(.Get, "/admin", "ann").status == 404 && ask("/admin", "boss") == "200 page"
+        assert ask("/login") == "200 page" && call(.Post, "/").status == 200
+    }
+}
+
+test "a test can list what is open to everyone" {
+    provide { Users.ByHeader, Big } {
+        let open: Vec<str> = []
+        for row in hyper.list_routes() { if row.guards.is_empty() { open.push(row.path.clone()) } }
+        assert !open.contains("/dashboard") && !open.contains("/admin") && open.contains("/login")
+        assert hyper.route_problem() == ""
+    }
+}
+
+layer TooFew: Pages { fn routes(mut r: Routes) { r.get("/a/{x}/{y}", one) } }
+layer Twice: Pages {
+    fn routes(mut r: Routes) {
+        r.get("/a/{x}", one)
+        r.get("/a/{y}", one)
+    }
+}
+layer Astray: Pages { fn routes(mut r: Routes) { r.mount("/docs") { r => r.at(file) } } }
+
+test "a list that can't work is named" {
+    provide { TooFew } { assert hyper.route_problem().contains("the path has 2 values but its page takes 1") }
+    provide { Twice } { assert hyper.route_problem().contains("Duplicate") }
+    provide { Astray } { assert hyper.route_problem().contains("listed under /docs") }
+}
+
+test "events are framed for the browser, even empty ones" {
+    assert event_text("token", "a\nb") == "event: token\ndata: a\ndata: b\n\n"
+    assert event_text("do\nne", "") == "event: do ne\ndata: \n\n"
+}
+
+test "a redirect moves the whole page for htmx" {
+    provide { Users.ByHeader, Big, App } {
+        assert (call(.Get, "/dashboard").header("Location") ?? "") == "/login"
+        let swapped = http.call(.Get, "/dashboard", "HX-Request: true\r\n")
+        assert swapped.status == 200 && (swapped.header("HX-Redirect") ?? "") == "/login"
+    }
+}

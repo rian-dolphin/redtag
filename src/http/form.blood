@@ -1,0 +1,88 @@
+/// Reading a submitted form into a struct, and showing it again when something is wrong.
+///
+///     @derive(hyper.Form)
+///     struct NewPost { title: str, year: Option<u64> }
+///
+///     let form = hyper.read_form(req)
+///     if form.value("title") == "" { form.fail("title", "Give it a title") }
+///     let .Some(post) = form.into<NewPost>() else { return new_post_page(form) }
+namespace hyper
+
+/// What was submitted, with a message for each field that is wrong.
+pub struct FormData {
+    priv pairs: Vec<(str, str)>
+    priv errors: Vec<(str, str)> = []
+}
+
+pub fn read_form(req: http.Request) -> FormData {
+    FormData { pairs: http.Form.parse(std.bytes.to_str(req.body_bytes()) ?? "") }
+}
+
+/// The text submitted for `name`, exactly as typed, or "".
+pub fn FormData.value(f: FormData, name: str) -> str { http.Form.get_cloned(f.pairs, name) ?? "" }
+
+/// Every value submitted for `name`, for a group of checkboxes.
+pub fn FormData.all(f: FormData, name: str) -> Vec<str> {
+    let out: Vec<str> = []
+    for i in 0..f.pairs.len() { if f.pairs[i].0 == name { out.push(f.pairs[i].1.clone()) } }
+    out
+}
+
+/// Marks `name` as wrong. The first message for a field is kept.
+pub fn FormData.fail(mut f: FormData, name: str, message: str) {
+    if f.error(name) == "" { f.errors.push((name.clone(), message.clone())) }
+}
+
+/// The message for `name`, or "".
+pub fn FormData.error(f: FormData, name: str) -> str { http.Form.get_cloned(f.errors, name) ?? "" }
+
+pub fn FormData.ok(f: FormData) -> bool { f.errors.is_empty() }
+
+/// The form as a `T`, or `.None` when any field is wrong; `error` then says which.
+pub fn FormData.into<T: Form>(mut f: FormData) -> Option<T> {
+    T.check(mut f)
+    if !f.ok() { return .None }
+    (try T.read(f)).ok()
+}
+
+@deriver(hyper.derive_form, uses: [hyper.internal.check_field, hyper.internal.field])
+pub trait Form {
+    /// Marks every field that is missing or doesn't parse.
+    fn check(mut f: FormData)
+    fn read(f: FormData) -> Self from {} fails { BadValue }
+}
+
+pub fn hyper.internal.field<T: Value>(f: FormData, name: str) -> T from {} fails { BadValue } {
+    Value.read<T>(http.Form.get_cloned(f.pairs, name), name)?
+}
+
+pub fn hyper.internal.check_field<T: Value>(mut f: FormData, name: str) {
+    if (try hyper.internal.field<T>(f, name)) is .Err(_) {
+        f.fail(name, if f.value(name) == "" { "Required" } else { "Not valid" })
+    }
+}
+
+@budget(max_steps: 2000000)
+pub fn derive_form(s: std.meta.Schema) -> std.meta.DerivePlan {
+    try {
+        let check = std.meta.declared_use(s, "hyper.internal.check_field")?
+        let field = std.meta.declared_use(s, "hyper.internal.field")?
+        let b = std.meta.builder(s)
+        let form = std.meta.param(mut b, 0u32)
+        let checks: Vec<std.meta.Expr> = []
+        let inits: Vec<std.meta.FieldInit> = []
+        for f in std.meta.Schema.fields(s) {
+            let name = std.meta.str_lit(mut b, f.name)
+            checks.push(quote { $check::<$(f.ty)>(mut $form, $name) })
+            inits.push(std.meta.FieldInit { name: f.name.clone(), value: quote { $field::<$(f.ty)>($form, $name)? } })
+        }
+        let made = std.meta.push_expr(mut b, std.meta.ExprNode.StructInit { ty: s.target, type_args: [], fields: inits })
+        let checked = std.meta.block_stmts(mut b, checks)
+        std.meta.emit(b, [
+            std.meta.ImplFn { name: "check", overflow: .Default, body: checked },
+            std.meta.ImplFn { name: "read", overflow: .Default, body: made },
+        ])
+    } catch {
+        std.meta.Refused { field, reason } => std.meta.DerivePlan.Refuse { field, reason }
+    }
+}

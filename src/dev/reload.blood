@@ -1,5 +1,5 @@
-/// The app's side of live reload: a layer that adds a small script to each full page.
-/// It does nothing unless `hyper.dev.run` started the app.
+/// The app's side of live reload: `hyper.serve` adds a small script to each full page when
+/// `hyper.dev.run` started the app, and does nothing here otherwise.
 namespace hyper.dev
 
 /// The environment variable `hyper.dev.run` sets to this run's id.
@@ -26,26 +26,29 @@ const SCRIPT: str = """
     })();
     """
 
-/// Wraps your app: `provide { std.sys.Host, Site, hyper.dev.Reload } { .. }`.
-pub layer Reload: http.App needs { http.App, std.sys.Env } {
-    let run: str = run_id()
-
-    fn handle(mut req: http.Request) -> http.Response {
-        if run == "" { return http.App.handle(mut req) }
-        let path = std.bytes.to_str(req.path()) ?? ""
-        if path == LIVE_PATH { return http.Response.text(200, run.clone()) }
-        if path == SCRIPT_PATH {
-            return http.Response.text(200, SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8")
-        }
-        with_script(http.App.handle(mut req), run)
-    }
-    ..
-}
+/// Route numbers no page list reaches.
+const LIVE_ID: u32 = 0xFFFF_FF00
+const SCRIPT_ID: u32 = 0xFFFF_FF01
 
 fn run_id() -> str needs { std.sys.Env } { std.sys.Env.var(RUN_VAR) ?? "" }
 
+fn add_routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+    b.add(.Get, LIVE_PATH, LIVE_ID)?
+    b.add(.Get, SCRIPT_PATH, SCRIPT_ID)?
+}
+
+/// Live reload's own two answers.
+fn answer(route: u32, run: str) -> Option<http.Response> {
+    match route {
+        LIVE_ID => .Some(http.Response.text(200, run.clone()))
+        SCRIPT_ID => .Some(http.Response.text(200, SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8"))
+        _ => .None
+    }
+}
+
 /// `res` with the script at its end when it is a whole HTML page; a fragment is left alone.
-priv fn with_script(move res: http.Response, run: str) -> http.Response {
+fn with_script(move res: http.Response, run: str) -> http.Response {
+    if run == "" { return res }
     let http.Response { status, content_type, headers, body } = move res
     let next: http.Body = match move body {
         .Text(page) => {

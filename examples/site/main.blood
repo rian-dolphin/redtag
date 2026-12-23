@@ -33,7 +33,7 @@ fn post_list(q: str) -> hyper.Html {
     let needle = std.text.lower(q)
     let items = posts()
         .filter { p => std.text.lower(p.title).contains(needle) }
-        .map { p => hyper.html"<li><a href='/blog/${p.slug}'>${p.title}</a></li>" }
+        .map { p => hyper.html"<li><a href='${PostAt { slug: p.slug.clone() }.url()}'>${p.title}</a></li>" }
     hyper.html"<ul id='post-list'>$items</ul>"
 }
 
@@ -47,39 +47,43 @@ fn home() -> hyper.Html {
         """
 }
 
-fn show_post(req: http.Request) -> http.Response needs { std.sys.Fs } {
-    let slug = req.param(0) ?? ""
-    let .Some(post) = posts().find({ p => p.slug == slug }) else { return not_found(req) }
+/// One struct is the post's address: its path, its typed value and the links to it.
+@derive(hyper.Path)
+@hyper.Path(at: "/blog/{slug}")
+struct PostAt { slug: str }
+
+fn index(req: http.Request) -> http.Response {
+    hyper.respond(req, home(), { b => layout("Hyperblood", b) })
+}
+
+fn search(req: http.Request) -> http.Response {
+    hyper.respond(req, post_list(hyper.query(req, "q")), { b => layout("Search", b) })
+}
+
+/// `.None` shows the 404 page.
+fn show_post(req: http.Request, at: PostAt) -> Option<http.Response> needs { std.sys.Fs } {
+    let .Some(post) = posts().find({ p => p.slug == at.slug }) else { return .None }
     let src = std.sys.Fs.read_text("content/${post.slug}.md") ?? ""
     let body = hyper.raw(md.to_html(src))
-    hyper.respond(req, hyper.html"<article>$body</article>", { b => layout(post.title, b) })
+    .Some(hyper.respond(req, hyper.html"<article>$body</article>", { b => layout(post.title, b) }))
 }
 
-fn not_found(req: http.Request) -> http.Response {
-    hyper.respond(req, hyper.html"<h1>Not found</h1>", { b => layout("Not found", b) }, 404)
-}
-
-pub layer Site: http.App needs { std.sys.Fs } {
-    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
-        b.add(.Get, "/", 0)?
-        b.add(.Get, "/search", 1)?
-        b.add(.Get, "/blog/{slug}", 2)?
+pub layer Site: hyper.Pages needs { std.sys.Fs } {
+    fn routes(mut r: hyper.Routes) {
+        r.get("/", index)
+        r.get("/search", search)
+        r.at(show_post)
     }
 
-    fn handle(mut req: http.Request) -> http.Response {
-        if http.unmatched_response(req) is .Some(answer) { return answer }
-        match req.route_id {
-            0 => hyper.respond(req, home(), { b => layout("Hyperblood", b) })
-            1 => hyper.respond(req, post_list(hyper.query(req, "q")), { b => layout("Search", b) })
-            _ => show_post(req)
-        }
+    fn missing(req: http.Request, status: u16) -> http.Response {
+        hyper.respond(req, hyper.html"<h1>Not found</h1>", { b => layout("Not found", b) }, status)
     }
 }
 
-pub fn main() fails { std.sys.IoError, http.RouteConflict } {
-    provide { std.sys.Host, Site, hyper.dev.Reload } {
+pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Streams.Live, Site } {
         if hyper.dev.run("site.main", ["../../src"]) { return }
         std.sys.Stdio.eprintln("http://localhost:8099")
-        http.serve(8099)?
+        hyper.serve(8099)?
     }
 }
