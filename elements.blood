@@ -1,0 +1,81 @@
+/// Element functions for building markup from code: `hyper.div([hyper.t("Hi")], cls: "card")`.
+/// They write through the same escaping rules as `hyper.html"..."`.
+namespace hyper
+
+/// The attributes an element takes, by name. Empty ones are left out; anything else goes in `extra`.
+pub struct Attrs {
+    pub cls: str = ""
+    pub id: str = ""
+    pub href: str = ""
+    pub hx_get: str = ""
+    pub hx_post: str = ""
+    pub hx_delete: str = ""
+    pub hx_target: str = ""
+    pub hx_swap: str = ""
+    pub hx_trigger: str = ""
+    pub extra: Vec<(str, str)> = []
+}
+
+priv fn put(mut b: Builder, name: str, value: str) {
+    if value == "" { return }
+    put_always(mut b, name, value)
+}
+
+priv fn put_always(mut b: Builder, name: str, value: str) {
+    if name == "" { return }
+    for i in 0..name.len() { if !http.is_tchar(name.byte(i)) { return } }
+    b.lit(" $name=\"")
+    b.val(value)
+    b.lit("\"")
+}
+
+/// `<tag ...>kids</tag>`. `tag` must be a plain element name, and not `script` or `style`.
+pub fn el(tag: str, kids: Vec<Html>, at: Attrs = Attrs {}) -> Html {
+    if !tag_ok(tag) { return raw(BLOCKED.clone()) }
+    let b = new_builder(64)
+    open_into(mut b, tag, at)
+    b.val(kids)
+    b.lit("</$tag>")
+    b.finish()
+}
+
+/// `<tag ...>` with no children, for `input`, `img`, `br` and the like.
+pub fn void_el(tag: str, at: Attrs = Attrs {}) -> Html {
+    if !tag_ok(tag) { return raw(BLOCKED.clone()) }
+    let b = new_builder(64)
+    open_into(mut b, tag, at)
+    b.finish()
+}
+
+priv fn open_into(mut b: Builder, tag: str, at: Attrs) {
+    b.lit("<$tag")
+    put(mut b, "id", at.id)
+    put(mut b, "class", at.cls)
+    put(mut b, "href", at.href)
+    put(mut b, "hx-get", at.hx_get)
+    put(mut b, "hx-post", at.hx_post)
+    put(mut b, "hx-delete", at.hx_delete)
+    put(mut b, "hx-target", at.hx_target)
+    put(mut b, "hx-swap", at.hx_swap)
+    put(mut b, "hx-trigger", at.hx_trigger)
+    for i in 0..at.extra.len() { put_always(mut b, at.extra[i].0, at.extra[i].1) }
+    b.lit(">")
+}
+
+priv fn tag_ok(tag: str) -> bool {
+    let probe = http.HtmlBuf.new()
+    probe.open(tag, [])
+    probe.finish().as_str().len() > 0
+}
+
+pub fn div(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("div", kids, at) }
+pub fn span(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("span", kids, at) }
+pub fn p(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("p", kids, at) }
+pub fn a(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("a", kids, at) }
+pub fn h1(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("h1", kids, at) }
+pub fn h2(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("h2", kids, at) }
+pub fn ul(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("ul", kids, at) }
+pub fn li(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("li", kids, at) }
+pub fn button(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("button", kids, at) }
+pub fn form(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("form", kids, at) }
+pub fn input(at: Attrs = Attrs {}) -> Html { void_el("input", at) }

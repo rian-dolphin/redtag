@@ -1,0 +1,10 @@
+/// A small site built with hyperblood: a home page, htmx search and Markdown posts.
+Package {
+    name: "example-site"
+    entry: "site.main"
+    deps: [
+        Dep { name: "hyper", source: .Path { path: "../.." }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "md", source: .Blood, caps: [] }
+    ]
+}

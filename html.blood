@@ -1,0 +1,253 @@
+/// `hyper.html"..."`: an HTML literal whose holes are escaped for the place they sit in.
+///
+/// The builder follows the literal text as it is written, so it knows whether a hole is page
+/// text, a quoted attribute, a URL, or somewhere no value can be made safe.
+namespace hyper
+
+/// What a refused hole writes, so the mistake is visible in the page source.
+pub const BLOCKED: str = "hyper-blocked"
+
+/// Markup that is safe to send: made by `hyper.html"..."`, an element function or `hyper.raw`.
+pub struct Html { priv text: str }
+
+/// `h`'s markup, borrowed.
+pub fn Html.as_str(h: Html) -> view str { h.text }
+
+/// `h`'s markup, moved out.
+pub fn Html.into_str(move h: Html) -> str {
+    let Html { text } = move h
+    text
+}
+
+/// `s` taken as markup without escaping. Only for text you wrote or rendered yourself.
+pub fn raw(move s: str) -> Html { Html { text: s } }
+
+/// `s` as escaped page text.
+pub fn t(s: str) -> Html {
+    let b = http.HtmlBuf.new()
+    b.text(s)
+    raw(b.finish().into_str())
+}
+
+/// Nothing at all, for the empty side of an `if`.
+pub fn none() -> Html { raw("") }
+
+/// A valueless attribute such as `selected`, written only when `on`: `<option ${hyper.flag("selected", yes)}>`.
+pub struct Flag {
+    priv name: str
+    priv on: bool
+}
+
+pub fn flag(move name: str, on: bool) -> Flag { Flag { name, on } }
+
+/// Where in the document the next byte falls.
+@derive(Copy, Eq)
+priv enum Place {
+    Text
+    TagName
+    Tag
+    AttrName
+    AfterEquals
+    Quoted
+    Unquoted
+    RawText
+    Comment
+}
+
+/// The builder behind `hyper.html"..."`.
+pub struct Builder {
+    priv buf: http.HtmlBuf
+    priv place: Place
+    priv quote: u8
+    priv tag: str
+    priv attr: str
+    priv value: str
+    priv tail: str
+}
+
+/// A value that can fill a hole. Implement it to give your own type an HTML form.
+pub trait Part {
+    fn write(x: Self, mut b: Builder) from {}
+}
+
+@interpolator
+pub fn hyper.html.begin(holes: u64, static_bytes: u64) -> Builder {
+    new_builder(static_bytes + holes * 32)
+}
+
+priv fn new_builder(cap: u64) -> Builder {
+    Builder { buf: http.HtmlBuf.with_capacity(cap), place: .Text, quote: 0, tag: "", attr: "", value: "", tail: "" }
+}
+
+/// Appends literal markup and tracks where it ends.
+pub fn Builder.lit(mut b: Builder, s: str) {
+    b.buf.raw(s)
+    for i in 0..s.len() { step(mut b, s.byte(i)) }
+}
+
+/// Appends one hole.
+pub fn Builder.val<T: Part>(mut b: Builder, x: T) {
+    if b.place is .AfterEquals { b.place = .Unquoted }
+    Part.write(x, mut b)
+}
+
+pub fn Builder.finish(move b: Builder) -> Html {
+    let Builder { buf, .. } = move b
+    raw(buf.finish().into_str())
+}
+
+priv fn is_space(c: u8) -> bool { c == ' ' || c == '\n' || c == '\t' || c == '\r' }
+
+priv fn push_ascii(mut s: str, c: u8) {
+    if c < 128 { std.text.push_byte(mut s, c) }
+}
+
+/// Keeps the last few bytes, to spot `-->` and `</script`.
+priv fn remember(mut b: Builder, c: u8) {
+    if b.tail.len() > 64 {
+        let keep: view str = b.tail[b.tail.len() - 16..]
+        let kept = keep.to_owned()
+        b.tail = kept
+    }
+    push_ascii(mut b.tail, std.text.ascii_lower(c))
+}
+
+priv fn step(mut b: Builder, c: u8) {
+    match b.place {
+        .Text => if c == '<' {
+            b.place = .TagName
+            b.tag = ""
+        }
+        .TagName => {
+            if c == '>' { end_tag(mut b) }
+            else if is_space(c) { b.place = if b.tag == "" { Place.Text } else { Place.Tag } }
+            else {
+                push_ascii(mut b.tag, std.text.ascii_lower(c))
+                if b.tag == "!--" {
+                    b.place = .Comment
+                    b.tail = ""
+                }
+            }
+        }
+        .Tag => {
+            if c == '>' { end_tag(mut b) }
+            else if !is_space(c) && c != '/' {
+                b.place = .AttrName
+                b.attr = ""
+                push_ascii(mut b.attr, std.text.ascii_lower(c))
+            }
+        }
+        .AttrName => {
+            if c == '>' { end_tag(mut b) }
+            else if c == '=' { b.place = .AfterEquals }
+            else if is_space(c) { b.place = .Tag }
+            else { push_ascii(mut b.attr, std.text.ascii_lower(c)) }
+        }
+        .AfterEquals => {
+            if c == '"' || c == '\'' {
+                b.place = .Quoted
+                b.quote = c
+                b.value = ""
+            }
+            else if c == '>' { end_tag(mut b) }
+            else if !is_space(c) { b.place = .Unquoted }
+        }
+        .Quoted => if c == b.quote { b.place = .Tag } else { push_ascii(mut b.value, c) }
+        .Unquoted => {
+            if c == '>' { end_tag(mut b) }
+            else if is_space(c) { b.place = .Tag }
+        }
+        .RawText => {
+            remember(mut b, c)
+            let close = "</${b.tag}>"
+            if b.tail.ends_with(close) { b.place = .Text }
+        }
+        .Comment => {
+            remember(mut b, c)
+            if b.tail.ends_with("-->") { b.place = .Text }
+        }
+    }
+}
+
+priv fn end_tag(mut b: Builder) {
+    b.tail = ""
+    b.place = if b.tag == "script" || b.tag == "style" { Place.RawText } else { Place.Text }
+}
+
+/// Attributes a browser runs as code or parses as a document: no value is safe there.
+priv fn code_attr(name: str) -> bool {
+    name.starts_with("on") || name.starts_with("hx-on") || name == "srcdoc"
+}
+
+/// Attributes that hold a URL the browser or htmx will follow.
+priv fn url_attr(name: str) -> bool {
+    match name {
+        "href" | "src" | "action" | "formaction" | "poster" | "cite" | "data" | "xlink:href" => true
+        "hx-get" | "hx-post" | "hx-put" | "hx-patch" | "hx-delete" | "hx-push-url" | "hx-replace-url" => true
+        _ => false
+    }
+}
+
+priv fn safe_url(s: str) -> bool {
+    let b = http.HtmlBuf.new()
+    b.attr_url("href", s)
+}
+
+priv fn write_text(mut b: Builder, s: str) {
+    match b.place {
+        .Text => b.buf.text(s)
+        .Quoted => {
+            let whole = "${b.value}$s"
+            if code_attr(b.attr) || (url_attr(b.attr) && !safe_url(whole)) {
+                b.buf.raw(BLOCKED)
+                b.value.push(BLOCKED)
+            } else {
+                b.buf.text(s)
+                b.value = whole
+            }
+        }
+        _ => b.buf.raw(BLOCKED)
+    }
+}
+
+/// Markup goes in page text only: in a tag, an attribute, a script or a style it is refused.
+priv fn write_html(mut b: Builder, h: Html) {
+    match b.place {
+        .Text => b.buf.raw(h.text)
+        _ => b.buf.raw(BLOCKED)
+    }
+}
+
+/// Trusted CSS or JavaScript for a `<style>` or `<script>` body.
+pub struct Code { priv text: str }
+
+/// `s` taken as CSS or JavaScript without escaping. Only for code you wrote yourself.
+pub fn code(move s: str) -> Code { Code { text: s } }
+
+impl Part for Code {
+    fn write(x: Code, mut b: Builder) {
+        if b.place is .RawText { b.buf.raw(x.text) } else { b.buf.raw(BLOCKED) }
+    }
+}
+
+impl Part for str { fn write(x: str, mut b: Builder) { write_text(mut b, x) } }
+impl Part for u64 { fn write(x: u64, mut b: Builder) { write_text(mut b, "$x") } }
+impl Part for i64 { fn write(x: i64, mut b: Builder) { write_text(mut b, "$x") } }
+impl Part for Html { fn write(x: Html, mut b: Builder) { write_html(mut b, x) } }
+
+impl Part for Vec<Html> {
+    fn write(x: Vec<Html>, mut b: Builder) { for h in x { write_html(mut b, h) } }
+}
+
+impl Part for Option<Html> {
+    fn write(x: Option<Html>, mut b: Builder) { if x is .Some(h) { write_html(mut b, h) } }
+}
+
+impl Part for Flag {
+    fn write(x: Flag, mut b: Builder) {
+        if !x.on { return }
+        let ok = b.place is .Tag && x.name.len() > 0 && !code_attr(std.text.ascii_lower_str(x.name))
+        for i in 0..x.name.len() { if !http.is_tchar(x.name.byte(i)) { ok = false } }
+        if ok { b.buf.raw(x.name) } else { b.buf.raw(BLOCKED) }
+    }
+}

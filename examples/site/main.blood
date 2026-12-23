@@ -1,0 +1,76 @@
+/// Run from this folder: `blood run`, then open http://localhost:8099
+namespace site
+
+struct Post { slug: str, title: str }
+
+fn posts() -> Vec<Post> {
+    [
+        Post { slug: "hello", title: "Hello, Blood" },
+        Post { slug: "fragments", title: "Pages & <fragments>" },
+    ]
+}
+
+fn layout(title: str, body: hyper.Html) -> hyper.Html {
+    let head: Vec<hyper.Html> = [hyper.cdn.basecoat(), hyper.cdn.tailwind(), hyper.cdn.htmx()]
+    hyper.document(title, head, hyper.html"""
+        <main class="mx-auto max-w-2xl p-8">
+        <p><a href="/">Home</a></p>
+        $body
+        </main>
+        """)
+}
+
+/// The part of the page htmx swaps.
+fn post_list(q: str) -> hyper.Html {
+    let needle = std.text.lower(q)
+    let items = posts()
+        .filter { p => std.text.lower(p.title).contains(needle) }
+        .map { p => hyper.html"<li><a href='/blog/${p.slug}'>${p.title}</a></li>" }
+    hyper.html"<ul id='post-list'>$items</ul>"
+}
+
+fn home() -> hyper.Html {
+    hyper.html"""
+        <h1 class="text-3xl">Hyperblood</h1>
+        <input class="input" type="search" name="q" placeholder="Search posts" aria-label="Search posts"
+          hx-get="/search" hx-target="#post-list" hx-swap="outerHTML"
+          hx-trigger="input changed delay:300ms, search">
+        ${post_list("")}
+        """
+}
+
+fn show_post(req: http.Request) -> http.Response needs { std.sys.Fs } {
+    let slug = req.param(0) ?? ""
+    let .Some(post) = posts().find({ p => p.slug == slug }) else { return not_found(req) }
+    let src = std.sys.Fs.read_text("content/${post.slug}.md") ?? ""
+    let body = hyper.raw(md.to_html(src))
+    hyper.respond(req, hyper.html"<article>$body</article>", { b => layout(post.title, b) })
+}
+
+fn not_found(req: http.Request) -> http.Response {
+    hyper.respond(req, hyper.html"<h1>Not found</h1>", { b => layout("Not found", b) }, 404)
+}
+
+pub layer Site: http.App needs { std.sys.Fs } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/search", 1)?
+        b.add(.Get, "/blog/{slug}", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            0 => hyper.respond(req, home(), { b => layout("Hyperblood", b) })
+            1 => hyper.respond(req, post_list(hyper.query(req, "q")), { b => layout("Search", b) })
+            _ => show_post(req)
+        }
+    }
+}
+
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Site } {
+        std.sys.Stdio.eprintln("http://localhost:8099")
+        http.serve(8099)?
+    }
+}

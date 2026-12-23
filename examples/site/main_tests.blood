@@ -1,0 +1,36 @@
+namespace site
+
+fn body_of(res: http.Response) -> str { std.bytes.to_str(res.body.as_bytes()) ?? "" }
+
+test "a browser gets a full page and an unknown post is a 404" {
+    provide { std.sys.MemFs, Site } {
+        let res = http.call(.Get, "/")
+        assert res.status == 200
+        assert body_of(res).starts_with("<!doctype html>")
+        assert http.call(.Get, "/blog/nope").status == 404
+    }
+}
+
+test "htmx gets only the fragment, except for boosted links and history restores" {
+    provide { std.sys.MemFs, Site } {
+        let part = http.call(.Get, "/search?q=hello", "HX-Request: true\r\n")
+        assert body_of(part) == "<ul id='post-list'><li><a href='/blog/hello'>Hello, Blood</a></li></ul>"
+        let boosted = http.call(.Get, "/search?q=hello", "HX-Request: true\r\nHX-Boosted: true\r\n")
+        assert body_of(boosted).starts_with("<!doctype html>")
+        let restored = http.call(.Get, "/search?q=hello", "HX-Request: true\r\nHX-History-Restore-Request: true\r\n")
+        assert body_of(restored).starts_with("<!doctype html>")
+    }
+}
+
+test "a search query is matched as text and titles are escaped" {
+    assert post_list("frag").as_str() == "<ul id='post-list'><li><a href='/blog/fragments'>Pages &amp; &lt;fragments&gt;</a></li></ul>"
+    assert post_list("<script>").as_str() == "<ul id='post-list'></ul>"
+}
+
+test "a post is rendered from its Markdown file" {
+    provide { std.sys.MemFs, Site } {
+        std.sys.Fs.make_dir_all("content")?
+        std.sys.write_text("content/hello.md", "**Hi**")?
+        assert body_of(http.call(.Get, "/blog/hello")).contains("<strong>Hi</strong>")
+    }
+}
