@@ -4,7 +4,7 @@ Each release lists the Blood version it was tested with. Before 1.0, any release
 
 ## Unreleased
 
-- Added live reload: the `hyper.dev.Reload` layer and the `hyper.dev.main` runner. The package now also needs the `.Env` and `.Stdio` capabilities.
+- Added live reload: `hyper.dev.Reload` and `hyper.dev.run`, started with `blood run -- dev`. The package now also needs the `.Env` and `.Stdio` capabilities.
 - Removed `hyper.cdn.tailwind` and `hyper.cdn.basecoat`: Hyperblood doesn't favour a CSS framework. Put the tags in your page's `head` instead.
 
 ## 0.1.1 (2026-12-23)

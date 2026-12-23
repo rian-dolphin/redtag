@@ -1,8 +1,8 @@
 /// The app's side of live reload: a layer that adds a small script to each full page.
-/// It does nothing unless `hyper.dev.main` started the app.
+/// It does nothing unless `hyper.dev.run` started the app.
 namespace hyper.dev
 
-/// The environment variable `hyper.dev.main` sets to this run's id.
+/// The environment variable `hyper.dev.run` sets to this run's id.
 pub const RUN_VAR: str = "HYPER_DEV_RUN"
 
 const LIVE_PATH: str = "/_hyper/live"

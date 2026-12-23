@@ -1,7 +1,7 @@
 /// Run from this folder, then open http://localhost:8099:
 ///
-///     blood run hyper.dev.main -- site.main ../../src   # rebuilds and reloads as you edit
-///     blood run                                         # just runs it
+///     blood run -- dev   # rebuilds and reloads as you edit
+///     blood run          # just runs it
 namespace site
 
 struct Post { slug: str, title: str }
@@ -78,6 +78,7 @@ pub layer Site: http.App needs { std.sys.Fs } {
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict } {
     provide { std.sys.Host, Site, hyper.dev.Reload } {
+        if hyper.dev.run("site.main", ["../../src"]) { return }
         std.sys.Stdio.eprintln("http://localhost:8099")
         http.serve(8099)?
     }

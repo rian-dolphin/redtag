@@ -1,9 +1,4 @@
 /// The development runner: builds an app, runs it, and does both again when a file changes.
-///
-///     blood run hyper.dev.main -- myapp.main [FOLDER...]
-///
-/// It watches the current folder and any others named after the entry. A build that fails prints
-/// its errors and leaves the last working version running.
 namespace hyper.dev
 
 const OUT_DIR: str = ".blood/hyper-dev"
@@ -16,28 +11,26 @@ struct Seen {
     other: u64 = 0
 }
 
-pub fn main() -> u8 {
-    provide { std.sys.Host } {
-        let .Some(entry) = std.sys.Env.arg(0) else {
-            std.sys.Stdio.eprintln("usage: blood run hyper.dev.main -- ENTRY [FOLDER...]")
-            return 2
-        }
-        let roots: Vec<str> = ["."]
-        let i: u64 = 1
-        while std.sys.Env.arg(i) is .Some(root) {
-            roots.push(root)
-            i += 1
-        }
-        try {
-            watch_and_run(entry, roots)?
-            0
-        } catch {
-            std.sys.IoError { path, kind } => {
-                std.sys.Stdio.eprintln("hyper: $path: $kind")
-                1
-            }
-        }
+/// Live reload, when the app was started with `dev` as its first argument: `blood run -- dev`.
+/// Builds and runs `entry`, and does both again on every change, until Ctrl-C. Call it first in
+/// `main`, which should return when the answer is `true`:
+///
+///     if hyper.dev.run("myapp.main") { return }
+///
+/// It watches the current folder and `folders`. A build that fails prints its errors and leaves
+/// the last working version running. Without `dev` it does nothing and answers `false`.
+pub fn run(entry: str, folders: Vec<str> = []) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+{
+    if run_id() != "" || (std.sys.Env.arg(0) ?? "") != "dev" { return false }
+    let roots: Vec<str> = ["."]
+    for f in folders { roots.push(f.clone()) }
+    try {
+        watch_and_run(entry, roots)?
+    } catch {
+        std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("hyper: $path: $kind")
     }
+    true
 }
 
 fn watch_and_run(entry: str, roots: Vec<str>)

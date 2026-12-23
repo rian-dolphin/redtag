@@ -21,7 +21,7 @@ git clone https://github.com/rian-dolphin/hyperblood.git
 cd hyperblood
 blood pkg fetch  # once, to download the packages it uses
 cd examples/site
-blood run hyper.dev.main -- site.main   # http://localhost:8099
+blood run -- dev   # http://localhost:8099
 ```
 
 It has a home page, htmx search and Markdown posts, styled with Tailwind and Basecoat from a CDN.
@@ -39,23 +39,25 @@ Routing, static files, cookies and SSE come from Blood's own [`http`](https://gi
 
 ## Live reload
 
-Add `hyper.dev.Reload` to your app's `provide`:
+Two lines in `main` turn it on:
 
 ```rust
-provide { std.sys.Host, Site, hyper.dev.Reload } {
-    http.serve(8099)?
+pub fn main() fails { std.sys.IoError, http.RouteConflict } {
+    provide { std.sys.Host, Site, hyper.dev.Reload } {
+        if hyper.dev.run("myapp.main") { return }
+        http.serve(8099)?
+    }
 }
 ```
 
-Then start the app through the runner, giving it your entry:
-
 ```sh
-blood run hyper.dev.main -- myapp.main
+blood run -- dev   # rebuilds, restarts and refreshes the page when you save
+blood run          # just runs the app
 ```
 
-Save a file, and the app rebuilds, restarts and refreshes the page. If a build fails, the errors appear in the terminal and the last working version keeps running. State held in memory is lost on each restart.
+If a build fails, the errors appear in the terminal and the last working version keeps running. State held in memory is lost on each restart.
 
-It watches Blood source, HTML, CSS, JavaScript, Markdown, SVG, TOML and YAML in the current folder. To watch other folders, add them after the entry. Without the runner, `Reload` does nothing, so it can stay in place in production.
+It watches Blood source, HTML, CSS, JavaScript, Markdown, SVG, TOML and YAML in the current folder. To watch others, pass them too: `hyper.dev.run("myapp.main", ["../shared"])`. Without `dev`, both lines do nothing, so they can stay in place in production.
 
 ## Styling
 
