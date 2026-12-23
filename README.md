@@ -17,6 +17,9 @@ fn post_list(posts: Vec<Post>) -> hyper.Html {
 ## Try the example
 
 ```sh
+git clone https://github.com/rian-dolphin/hyperblood.git
+cd hyperblood
+blood pkg fetch  # once, to download the packages it uses
 cd examples/site
 blood run        # http://localhost:8099
 ```
@@ -77,6 +80,7 @@ Then run `blood pkg lock`. The `caps` and `grants` lines are your approval for w
 ## Development
 
 ```sh
+blood pkg fetch  # once per clone
 blood check && blood test && blood lint
 ```
 
