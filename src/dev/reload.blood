@@ -1,0 +1,65 @@
+/// The app's side of live reload: a layer that adds a small script to each full page.
+/// It does nothing unless `hyper.dev.main` started the app.
+namespace hyper.dev
+
+/// The environment variable `hyper.dev.main` sets to this run's id.
+pub const RUN_VAR: str = "HYPER_DEV_RUN"
+
+const LIVE_PATH: str = "/_hyper/live"
+const SCRIPT_PATH: str = "/_hyper/live.js"
+
+/// Asks for the run id a few times a second and reloads once a new run answers. A failed request
+/// means the app is restarting, so it just asks again.
+const SCRIPT: str = """
+    (() => {
+      if (window.hyperLive) return;
+      window.hyperLive = true;
+      const run = new URL(document.currentScript.src).searchParams.get("run");
+      const ask = async () => {
+        try {
+          const res = await fetch("/_hyper/live", { cache: "no-store" });
+          if (res.ok && (await res.text()) !== run) return location.reload();
+        } catch {}
+        setTimeout(ask, 300);
+      };
+      ask();
+    })();
+    """
+
+/// Wraps your app: `provide { std.sys.Host, Site, hyper.dev.Reload } { .. }`.
+pub layer Reload: http.App needs { http.App, std.sys.Env } {
+    let run: str = run_id()
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if run == "" { return http.App.handle(mut req) }
+        let path = std.bytes.to_str(req.path()) ?? ""
+        if path == LIVE_PATH { return http.Response.text(200, run.clone()) }
+        if path == SCRIPT_PATH {
+            return http.Response.text(200, SCRIPT.clone()).with_content_type("text/javascript; charset=utf-8")
+        }
+        with_script(http.App.handle(mut req), run)
+    }
+    ..
+}
+
+fn run_id() -> str needs { std.sys.Env } { std.sys.Env.var(RUN_VAR) ?? "" }
+
+/// `res` with the script at its end when it is a whole HTML page; a fragment is left alone.
+priv fn with_script(move res: http.Response, run: str) -> http.Response {
+    let http.Response { status, content_type, headers, body } = move res
+    let next: http.Body = match move body {
+        .Text(page) => {
+            if content_type.starts_with("text/html") && is_document(page) {
+                page.push("<script src=\"$SCRIPT_PATH?run=$run\"></script>")
+            }
+            .Text(page)
+        }
+        other => other
+    }
+    http.Response { status, content_type, headers, body: next }
+}
+
+priv fn is_document(page: str) -> bool {
+    let start = page.trim()
+    start.len() >= 9 && std.bytes.eq_ignore_ascii_case(start, 0, 9, "<!doctype")
+}

@@ -1,0 +1,21 @@
+namespace hyper.dev
+
+test "a scan tells source from assets and ignores the rest" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("app/pages")?
+        std.sys.write_text("app/main.blood", "a")?
+        let first = scan(["app"])
+        std.sys.write_text("app/data.db", "x")?
+        assert scan(["app"]) == first
+        std.sys.write_text("app/pages/post.md", "x")?
+        let second = scan(["app"])
+        assert second.code == first.code && second.other != first.other
+        std.sys.write_text("app/main.blood", "longer")?
+        let third = scan(["app"])
+        assert third.code != second.code && third.other == second.other
+    }
+}
+
+test "builds take turns between two files" {
+    assert app_path(0) != app_path(1) && app_path(0) == app_path(2)
+}

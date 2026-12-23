@@ -1,0 +1,187 @@
+/// The development runner: builds an app, runs it, and does both again when a file changes.
+///
+///     blood run hyper.dev.main -- myapp.main [FOLDER...]
+///
+/// It watches the current folder and any others named after the entry. A build that fails prints
+/// its errors and leaves the last working version running.
+namespace hyper.dev
+
+const OUT_DIR: str = ".blood/hyper-dev"
+const POLL_MS: i64 = 150
+
+/// What the watched files looked like: Blood source, which needs a build, and the rest.
+@derive(Copy, Eq)
+struct Seen {
+    code: u64 = 0
+    other: u64 = 0
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } {
+        let .Some(entry) = std.sys.Env.arg(0) else {
+            std.sys.Stdio.eprintln("usage: blood run hyper.dev.main -- ENTRY [FOLDER...]")
+            return 2
+        }
+        let roots: Vec<str> = ["."]
+        let i: u64 = 1
+        while std.sys.Env.arg(i) is .Some(root) {
+            roots.push(root)
+            i += 1
+        }
+        try {
+            watch_and_run(entry, roots)?
+            0
+        } catch {
+            std.sys.IoError { path, kind } => {
+                std.sys.Stdio.eprintln("hyper: $path: $kind")
+                1
+            }
+        }
+    }
+}
+
+fn watch_and_run(entry: str, roots: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all(OUT_DIR)?
+    let runner = std.sys.Process.pid()
+    let build_no: u64 = 0
+    let run_no: u64 = 0
+    let seen = scan(roots)
+    while !build(entry, app_path(build_no)) { seen = next_change(roots, seen) }
+    while true {
+        run_no += 1
+        let child = start(app_path(build_no), "$runner-$run_no")?
+        let stopped = false
+        loop {
+            std.time.sleep(std.time.millis(POLL_MS))
+            if !stopped && has_exited(mut child) {
+                stopped = true
+                std.sys.Stdio.eprintln("hyper: the app stopped; waiting for a change")
+            }
+            if scan(roots) == seen { continue }
+            let now = settle(roots)
+            let code_changed = now.code != seen.code
+            seen = now
+            if !code_changed { break }
+            // The running app keeps its own file until the new build has worked.
+            if build(entry, app_path(build_no + 1)) {
+                build_no += 1
+                break
+            }
+            std.sys.Stdio.eprintln("hyper: build failed; the last working version is still running")
+        }
+        child.abort()
+        std.sys.Stdio.eprintln("hyper: reloading")
+    }
+}
+
+/// Two files in turn, so a build never writes over the program that is running.
+fn app_path(build_no: u64) -> str {
+    let which = build_no % 2
+    "$OUT_DIR/app-$which"
+}
+
+/// Builds `entry` into `out`, with errors going straight to the terminal.
+fn build(entry: str, out: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let cmd = std.sys.command("blood")
+    cmd.args = ["build", "--dev", entry.clone(), "-o", out.clone()]
+    cmd.stdout = .Null
+    cmd.stderr = .Inherit
+    let done = std.sys.Process.run_status(cmd) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Stdio.eprintln("hyper: couldn't run blood: $kind")
+            return false
+        }
+    }
+    done.status is .Code(0)
+}
+
+/// Starts the app with this run's id. It shares the terminal, so Ctrl-C stops both.
+fn start(program: str, run: str) -> std.sys.IoChild
+    needs { std.sys.Process, std.sys.Env }
+    fails { std.sys.IoError }
+{
+    let vars: Vec<str> = ["$RUN_VAR=$run"]
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.bytes.to_str(e.key) ?? ""
+        let value = std.bytes.to_str(e.value) ?? ""
+        if key != "" && key != RUN_VAR { vars.push("$key=$value") }
+    }
+    let cmd = std.sys.command(program)
+    cmd.env = .Some(vars)
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })?
+}
+
+fn has_exited(mut child: std.sys.IoChild) -> bool {
+    let now = child.try_wait() ?? .None
+    now is .Some(_)
+}
+
+/// Waits for the watched files to differ from `seen`.
+fn next_change(roots: Vec<str>, seen: Seen) -> Seen needs { std.sys.Fs, std.sys.Clock } {
+    while scan(roots) == seen { std.time.sleep(std.time.millis(POLL_MS)) }
+    settle(roots)
+}
+
+/// Waits until two looks agree, so a save that touches several files counts once.
+fn settle(roots: Vec<str>) -> Seen needs { std.sys.Fs, std.sys.Clock } {
+    let last = scan(roots)
+    loop {
+        std.time.sleep(std.time.millis(30))
+        let now = scan(roots)
+        if now == last { return now }
+        last = now
+    }
+}
+
+fn scan(roots: Vec<str>) -> Seen needs { std.sys.Fs } {
+    let seen = Seen {}
+    for root in roots { scan_dir(root, mut seen) }
+    seen
+}
+
+/// Adds every watched file under `dir`. Hidden folders and symbolic links are skipped, and so is
+/// anything that disappears while it is being read.
+@overflow(wrap)
+fn scan_dir(dir: str, mut seen: Seen) needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(dir) ?? []
+    for e in entries {
+        if e.name.starts_with(".") || e.name == "node_modules" { continue }
+        let path = std.path.join(dir, e.name)
+        if e.kind is .Dir {
+            scan_dir(path, mut seen)
+            continue
+        }
+        let is_code = e.name.ends_with(".blood")
+        if !(e.kind is .File) || !(is_code || is_asset(e.name)) { continue }
+        let mark = (try std.sys.Fs.stat(path)).ok()
+        if mark is .Some(st) {
+            // Added up, so the order files are listed in doesn't matter.
+            let sum = stamp(path, st.len, st.modified.ns.to_u64())
+            if is_code { seen.code += sum } else { seen.other += sum }
+        }
+    }
+}
+
+/// Files an app is likely to read. Data an app writes, such as a database, is left out: watching
+/// it would restart the app for its own work.
+fn is_asset(name: str) -> bool {
+    for ext in [".html", ".css", ".js", ".md", ".svg", ".toml", ".yaml", ".yml"] {
+        if name.ends_with(ext) { return true }
+    }
+    false
+}
+
+/// FNV-1a over a file's path, size and modification time.
+@overflow(wrap)
+fn stamp(path: str, len: u64, modified: u64) -> u64 {
+    let h: u64 = 14695981039346656037
+    for i in 0..path.len() { h = (h ^ path.byte(i).to_u64()) * 1099511628211 }
+    h = (h ^ len) * 1099511628211
+    h = (h ^ modified) * 1099511628211
+    h ^ (h >> 29)
+}

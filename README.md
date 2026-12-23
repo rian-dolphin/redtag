@@ -21,7 +21,7 @@ git clone https://github.com/rian-dolphin/hyperblood.git
 cd hyperblood
 blood pkg fetch  # once, to download the packages it uses
 cd examples/site
-blood run        # http://localhost:8099
+blood run hyper.dev.main -- site.main   # http://localhost:8099
 ```
 
 It has a home page, htmx search and Markdown posts, styled with Tailwind and Basecoat from a CDN.
@@ -36,6 +36,26 @@ It has a home page, htmx search and Markdown posts, styled with Tailwind and Bas
 - **`hyper.cdn.htmx()`** is the htmx script tag, at a pinned version.
 
 Routing, static files, cookies and SSE come from Blood's own [`http`](https://github.com/anomalyco/blood/tree/HEAD/pkg/http) package.
+
+## Live reload
+
+Add `hyper.dev.Reload` to your app's `provide`:
+
+```rust
+provide { std.sys.Host, Site, hyper.dev.Reload } {
+    http.serve(8099)?
+}
+```
+
+Then start the app through the runner, giving it your entry:
+
+```sh
+blood run hyper.dev.main -- myapp.main
+```
+
+Save a file, and the app rebuilds, restarts and refreshes the page. If a build fails, the errors appear in the terminal and the last working version keeps running. State held in memory is lost on each restart.
+
+It watches Blood source, HTML, CSS, JavaScript, Markdown, SVG, TOML and YAML in the current folder. To watch other folders, add them after the entry. Without the runner, `Reload` does nothing, so it can stay in place in production.
 
 ## Styling
 
@@ -76,7 +96,7 @@ Package {
     entry: "myapp.main"
     toolchain: "0.0.19"
     deps: [
-        Dep { name: "hyper", source: .Git { url: "https://github.com/rian-dolphin/hyperblood.git", branch: "main" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "hyper", source: .Git { url: "https://github.com/rian-dolphin/hyperblood.git", branch: "main" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
@@ -99,13 +119,14 @@ blood check && blood test && blood lint
 - `src/html/`: the `hyper.html"..."` literal and element functions
 - `src/page/`: whole documents and the htmx tag
 - `src/http/`: responses and request values
+- `src/dev/`: live reload
 - `examples/site/`: a small app that uses the library
 
 Every file under `src/` declares `namespace hyper`, so moving one doesn't change the public API. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Not here yet
 
-Live reload, typed page routes and sessions.
+Typed page routes and sessions.
 
 ## Credits
 

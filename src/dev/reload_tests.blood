@@ -1,0 +1,47 @@
+namespace hyper.dev
+
+layer Pages: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/page", 0)?
+        b.add(.Get, "/part", 1)?
+        b.add(.Get, "/text", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            0 => hyper.reply(hyper.document("T", [], hyper.t("hi")))
+            1 => hyper.reply(hyper.html"<p>hi</p>")
+            _ => http.Response.text(200, "<!doctype html>")
+        }
+    }
+}
+
+layer NoRunner: std.sys.Env needs { std.sys.Env } {
+    fn var(_name: str) -> Option<str> { .None }
+    ..
+}
+
+layer Runner: std.sys.Env needs { std.sys.Env } {
+    fn var(name: str) -> Option<str> { if name == RUN_VAR { .Some("7-1") } else { .None } }
+    ..
+}
+
+fn text_of(res: http.Response) -> str { std.bytes.to_str(res.body.as_bytes()) ?? "" }
+
+test "under the runner a full page gets the script, and nothing else does" {
+    provide { std.sys.SystemEnv, Runner, Pages, Reload } {
+        assert text_of(http.call(.Get, "/page")).ends_with("<script src=\"/_hyper/live.js?run=7-1\"></script>")
+        assert text_of(http.call(.Get, "/part")) == "<p>hi</p>"
+        assert text_of(http.call(.Get, "/text")) == "<!doctype html>"
+        assert text_of(http.call(.Get, "/_hyper/live")) == "7-1"
+        assert text_of(http.call(.Get, "/_hyper/live.js")).contains("location.reload()")
+    }
+}
+
+test "without the runner the app is untouched" {
+    provide { std.sys.SystemEnv, NoRunner, Pages, Reload } {
+        assert !text_of(http.call(.Get, "/page")).contains("_hyper")
+        assert http.call(.Get, "/_hyper/live").status == 404
+    }
+}
