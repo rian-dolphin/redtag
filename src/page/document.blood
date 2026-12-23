@@ -1,0 +1,18 @@
+/// Whole HTML documents.
+namespace hyper
+
+/// A complete HTML document around `body`.
+pub fn document(title: str, head: Vec<Html>, body: Html, lang: str = "en") -> Html {
+    hyper.html"""
+        <!doctype html>
+        <html lang="$lang">
+        <head>
+        <meta charset="utf-8">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <title>$title</title>
+        $head
+        </head>
+        <body>$body</body>
+        </html>
+        """
+}

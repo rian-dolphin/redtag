@@ -1,21 +1,5 @@
-/// Whole documents, htmx-aware responses and CDN tags.
+/// htmx-aware responses and request values.
 namespace hyper
-
-/// A complete HTML document around `body`.
-pub fn document(title: str, head: Vec<Html>, body: Html, lang: str = "en") -> Html {
-    hyper.html"""
-        <!doctype html>
-        <html lang="$lang">
-        <head>
-        <meta charset="utf-8">
-        <meta name="viewport" content="width=device-width, initial-scale=1">
-        <title>$title</title>
-        $head
-        </head>
-        <body>$body</body>
-        </html>
-        """
-}
 
 /// Whether htmx asked for a fragment. A boosted link or a history restore needs the whole page.
 pub fn wants_fragment(req: http.Request) -> bool {
@@ -44,19 +28,4 @@ pub fn form_value(req: http.Request, name: str) -> str { pick(req.body_bytes(), 
 priv fn pick(encoded: [u8], name: str) -> str {
     let text = std.bytes.to_str(encoded) ?? ""
     http.Form.get_cloned(http.Form.parse(text), name) ?? ""
-}
-
-/// The htmx script tag, pinned.
-pub fn hyper.cdn.htmx() -> Html {
-    raw("<script src=\"https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js\"></script>")
-}
-
-/// Tailwind's in-browser build, pinned. Handy while designing; compile a stylesheet for production.
-pub fn hyper.cdn.tailwind() -> Html {
-    raw("<script src=\"https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5\"></script>")
-}
-
-/// Basecoat's prebuilt stylesheet, pinned.
-pub fn hyper.cdn.basecoat() -> Html {
-    raw("<link rel=\"stylesheet\" href=\"https://cdn.jsdelivr.net/npm/basecoat-css@1.5.2/dist/basecoat.cdn.min.css\">")
 }

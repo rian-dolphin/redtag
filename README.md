@@ -1,5 +1,7 @@
 # Hyperblood
 
+[![CI](https://github.com/rian-dolphin/hyperblood/actions/workflows/ci.yml/badge.svg)](https://github.com/rian-dolphin/hyperblood/actions/workflows/ci.yml)
+
 HTML-first web apps in [Blood](https://github.com/anomalyco/blood): render on the server, swap fragments with [htmx](https://htmx.org), add JavaScript only where you want it.
 
 > [!WARNING]
@@ -59,7 +61,7 @@ Package {
     entry: "myapp.main"
     toolchain: "0.0.19"
     deps: [
-        Dep { name: "hyper", source: .Git { url: "https://github.com/rian-dolphin/hyperblood.git", tag: "v0.1.0" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "hyper", source: .Git { url: "https://github.com/rian-dolphin/hyperblood.git", tag: "v0.1.1" }, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
     ]
     grants: [
@@ -71,6 +73,19 @@ Package {
 ```
 
 Then run `blood pkg lock`. The `caps` and `grants` lines are your approval for what the packages may access; an HTTP server needs them. There are no imports: write `hyper.` in front of Hyperblood's names.
+
+## Development
+
+```sh
+blood check && blood test && blood lint
+```
+
+- `src/html/`: the `hyper.html"..."` literal and element functions
+- `src/page/`: whole documents and CDN tags
+- `src/http/`: responses and request values
+- `examples/site/`: a small app that uses the library
+
+Every file under `src/` declares `namespace hyper`, so moving one doesn't change the public API. Changes are listed in [CHANGELOG.md](CHANGELOG.md).
 
 ## Not here yet
 

@@ -53,13 +53,6 @@ test "lists, options, numbers and flags" {
     assert hyper.html"<option ${hyper.flag("selected", false)}>".as_str() == "<option >"
 }
 
-test "elements take named attributes and escape them" {
-    let card = hyper.div([hyper.t("a < b")], cls: "card", extra: [("data-x", "\"1\"")])
-    assert card.as_str() == "<div class=\"card\" data-x=\"&quot;1&quot;\">a &lt; b</div>"
-    assert hyper.a([hyper.t("x")], href: "javascript:alert(1)").as_str() == "<a href=\"hyper-blocked\">x</a>"
-    assert hyper.el("script", []).as_str() == "hyper-blocked"
-}
-
 test "non-ASCII text survives" {
     let s = "héllo → 世界"
     assert hyper.html"<p title='$s'>→ $s</p>".as_str() == "<p title='héllo → 世界'>→ héllo → 世界</p>"

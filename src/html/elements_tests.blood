@@ -1,0 +1,16 @@
+namespace hyper
+
+test "elements take named attributes and escape them" {
+    let card = hyper.div([hyper.t("a < b")], cls: "card", extra: [("data-x", "\"1\"")])
+    assert card.as_str() == "<div class=\"card\" data-x=\"&quot;1&quot;\">a &lt; b</div>"
+    assert hyper.a([hyper.t("x")], href: "javascript:alert(1)").as_str() == "<a href=\"hyper-blocked\">x</a>"
+    assert hyper.el("script", []).as_str() == "hyper-blocked"
+}
+
+test "an attribute name that could break out of the tag is dropped" {
+    assert hyper.p([], extra: [("x onclick", "1"), ("data-ok", "")]).as_str() == "<p data-ok=\"\"></p>"
+}
+
+test "void elements have no closing tag" {
+    assert hyper.input(id: "q", extra: [("name", "q")]).as_str() == "<input id=\"q\" name=\"q\">"
+}

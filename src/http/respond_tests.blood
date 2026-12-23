@@ -1,0 +1,54 @@
+namespace hyper
+
+/// Answers every route through the helpers under test.
+layer Probe: http.App {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/page", 0)?
+        b.add(.Get, "/query", 1)?
+        b.add(.Post, "/form", 2)?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(answer) { return answer }
+        match req.route_id {
+            0 => hyper.respond(req, hyper.html"<p>part</p>", { b => hyper.html"<main>$b</main>" }, 201)
+            1 => hyper.reply(hyper.t(hyper.query(req, "q")))
+            _ => hyper.reply(hyper.t(hyper.form_value(req, "name")))
+        }
+    }
+}
+
+priv fn body_text(res: http.Response) -> str { std.bytes.to_str(res.body.as_bytes()) ?? "" }
+
+test "a browser gets the layout and htmx gets the fragment" {
+    provide { Probe } {
+        let full = http.call(.Get, "/page")
+        assert full.status == 201 && body_text(full) == "<main><p>part</p></main>"
+        assert body_text(http.call(.Get, "/page", "HX-Request: true\r\n")) == "<p>part</p>"
+    }
+}
+
+test "boosted links and history restores get the layout" {
+    provide { Probe } {
+        let boosted = http.call(.Get, "/page", "HX-Request: true\r\nHX-Boosted: true\r\n")
+        assert body_text(boosted) == "<main><p>part</p></main>"
+        let restored = http.call(.Get, "/page", "HX-Request: true\r\nHX-History-Restore-Request: true\r\n")
+        assert body_text(restored) == "<main><p>part</p></main>"
+    }
+}
+
+test "caches are told that the answer depends on htmx's headers" {
+    provide { Probe } {
+        let vary = http.call(.Get, "/page").header("Vary") ?? ""
+        assert vary.contains("HX-Request") && vary.contains("HX-Boosted")
+    }
+}
+
+test "query and form values are decoded, and a missing one is empty" {
+    provide { Probe } {
+        assert body_text(http.call(.Get, "/query?q=a+b%26c")) == "a b&amp;c"
+        assert body_text(http.call(.Get, "/query")) == ""
+        let headers = "Content-Type: application/x-www-form-urlencoded\r\n"
+        assert body_text(http.call(.Post, "/form", headers, "name=Ada+L")) == "Ada L"
+    }
+}
