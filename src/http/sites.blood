@@ -1,0 +1,20 @@
+/// Telling a request made by the app's own pages from one another website made in someone's name.
+namespace redtag
+
+/// Whether another website asked for a change, using a signed-in person's cookies without their say
+/// (cross-site request forgery). Browsers say where a request came from in `Sec-Fetch-Site`, and older
+/// ones, or pages without HTTPS, only in `Origin`. A request with neither isn't from a browser, so it
+/// carries nobody's cookies by mistake.
+priv fn from_other_site(req: http.Request) -> bool {
+    match req.method() { .Get | .Head | .Options => return false, _ => {} }
+    let site = req.header("Sec-Fetch-Site") ?? ""
+    if site != "" { return site != "same-origin" && site != "none" }
+    let origin = req.header("Origin") ?? return false
+    let at = origin.find("://") ?? return true
+    let port = if origin.starts_with("https:") { ":443" } else { ":80" }
+    let host = std.text.lower(req.header("Host") ?? "")
+    host == "" || without(std.text.lower(origin[at + 3..]), port) != without(host, port)
+}
+
+/// `host` without a default port, which some proxies add.
+priv fn without(host: str, port: str) -> str { if host.ends_with(port) { host[..host.len() - port.len()].clone() } else { host.clone() } }

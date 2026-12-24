@@ -35,6 +35,9 @@ priv layer Work(run: str): http.WorkerHandler needs { Pages, Channels } {
             let res = r.out ?? missing_page(req, r.status)
             return .Reply(redtag.dev.with_script(move res, run))
         }
+        // The request is kept while the browser listens, so it must be small.
+        if req.body_bytes().len() > 0 { return .Reply(http.Response.status(413)) }
+        Channels.remember(meta.conn_id, meta.route_id, req)
         Channels.expect(meta.conn_id, follow, req.header("Last-Event-ID") ?? "")
         // Nginx buffers responses unless told not to.
         let head = http.ResponseHead.sse()
@@ -53,6 +56,8 @@ pub struct ServeOptions {
     pub addr: u32 = http.LOOPBACK
     /// Pages running at once.
     pub workers: u64 = 16
+    /// Pages running or waiting for a worker. Beyond this, the answer is 503.
+    pub waiting: u64 = 1_000
     /// Background jobs running at once.
     pub jobs: u64 = 32
     /// Browsers connected at once, most of them usually just following a channel.
@@ -80,7 +85,7 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
     let problem = job_problem()
     if problem != "" { fail http.RouteConflict.InvalidPattern { index: 0, path: "jobs", reason: problem } }
     let run = redtag.dev.run_id()
-    let pool = http.WorkerPool.new(http.WorkerConfig { workers: options.workers })?
+    let pool = http.WorkerPool.new(http.WorkerConfig { workers: options.workers, offload: http.OffloadOptions { max_in_flight: options.waiting } })?
     defer pool.release()
     let signals = std.sys.Signals.open([.Int, .Term])?
     defer signals.close() ?? ()
@@ -95,6 +100,7 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
             let pages = fork { pool.run() }
             let jobs = fork { job_workers(options.jobs) }
             let parent = fork { follow_parent(id, done) }
+            let checks = fork { keep_checking(done, options.connections + 1) }
             tell_parent()
             std.sys.Stdio.eprintln("redtag: serving http://localhost:$port")
             let ended: Option<()> = provide { http.WorkerLane.FromPool(pool), Front(run), http.Ticker.None, http.PipeLane.None } { try server.run_on_signals(signals) }
@@ -103,6 +109,7 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
             finish_jobs(options.finish_ms)
             done.store(true, .Release)
             parent.join_ok()
+            checks.join_ok()
             jobs.join_ok()
             pages.join_ok()
             ended

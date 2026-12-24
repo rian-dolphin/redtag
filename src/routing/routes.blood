@@ -19,7 +19,12 @@ pub shareable service Pages {
     fn routes(mut r: Routes)
     /// The app's background jobs (see `redtag.start`).
     fn jobs(mut _j: Jobs) {}
-    /// The page for an address that has none (404), a method it doesn't take (405) or a bad query value (400).
+    /// Whether other websites may send this request, which would change something. By default they
+    /// can't, so another site can't act as someone signed in to yours. Allow only addresses that check
+    /// for themselves who is asking, such as a sign-in service that posts back to you.
+    fn open_to_other_sites(_req: http.Request) -> bool { false }
+    /// The page for an address that has none (404), a method it doesn't take (405), a bad query value
+    /// (400) or a request refused because another website sent it (403).
     fn missing(_req: http.Request, status: u16) -> http.Response { http.Response.status(status) }
 }
 
@@ -216,14 +221,16 @@ priv fn add_routes(mut b: http.RouterBuilder) needs { Pages } fails { http.Route
 /// Runs the page numbered `id`.
 priv fn run_page(id: u32, req: http.Request) -> Routes needs { Pages } {
     let r = Routes { want: .Some(id), req: .Some(req.clone()) }
+    if from_other_site(req) && !Pages.open_to_other_sites(req) { r.status = 403; return r }
     Pages.routes(mut r)
+    if std.mem.replace(mut r.out, .None) is .Some(res) { r.out = .Some(keep_private(req, res)) }
     r
 }
 
 /// The app's page for `status`, sent with that status.
 priv fn missing_page(req: http.Request, status: u16) -> http.Response needs { Pages } {
     let http.Response { status: _, content_type, headers, body } = Pages.missing(req, status)
-    http.Response { status, content_type, headers, body }
+    keep_private(req, http.Response { status, content_type, headers, body })
 }
 
 /// The answer when no page matched: the app's page, plus `Allow` on a 405.

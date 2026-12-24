@@ -1,0 +1,372 @@
+/// Remembering who is signed in.
+///
+///     fn login(req: http.Request) -> http.Response needs { Db, redtag.Sessions } {
+///         let .Some(user) = Db.check(redtag.read_form(req)) else { return login_page(req) }
+///         redtag.sign_in(req, redtag.redirect(req, "/"), "${user.id}")
+///     }
+///
+///     redtag.signed_in(req)    // .Some("42"), or .None
+///
+/// The browser gets a random id in a cookie that scripts can't read. Everything else stays on the
+/// server, filed under the id's hash, so signing out really ends a session and reading the files
+/// doesn't let anyone in.
+namespace redtag
+
+@derive(Copy)
+pub struct SessionOptions {
+    /// Signed out after this long without a visit. An open live page counts as visiting.
+    pub idle_days: u64 = 14
+    /// Signed out this long after signing in, however often they visit.
+    pub longest_days: u64 = 30
+    /// Only send the cookie over HTTPS. Chrome and Firefox count `http://localhost` as safe too; to sign
+    /// in there with Safari, turn this off on your own machine. Never turn it off on a public site.
+    pub secure: bool = true
+}
+
+/// Where sessions are kept. Provide `Sessions.Folder`, or write your own layer for a database.
+pub shareable service Sessions {
+    fn options() -> SessionOptions
+    /// Starts a session for `who` and answers with its id (see `redtag.new_session_id`). With a `round`
+    /// that is no longer theirs, the session is over from the start.
+    fn start(who: str, round: Option<u64>, values: Map<str, str>) -> str fails { std.sys.IoError }
+    /// The session with this id, if it hasn't ended. Counts as a visit.
+    fn find(id: str) -> Option<Session> fails { std.sys.IoError }
+    /// Sets one value, or removes it, and answers with the session as it was. Never revives one that ended.
+    fn set(id: str, key: str, value: Option<str>) -> Option<Session> fails { std.sys.IoError }
+    fn end(id: str) fails { std.sys.IoError }
+    fn end_all(who: str) fails { std.sys.IoError }
+    /// How many times `who` has been signed out everywhere.
+    fn round(who: str) -> u64 fails { std.sys.IoError }
+    /// Tells whoever runs the app that something went wrong.
+    fn report(problem: str)
+}
+
+@derive(std.Json)
+pub struct Session {
+    pub who: str
+    pub values: Map<str, str> = Map.new()
+    /// Milliseconds since 1970.
+    pub started: u64
+    /// The last visit, to about an hour.
+    pub seen: u64
+    /// How many times `who` had been signed out everywhere when this began. More since means it is over.
+    pub round: u64
+}
+
+priv const DAY_MS: u64 = 86_400_000
+priv const HOUR_MS: u64 = 3_600_000
+/// 32 random bytes as unpadded base64.
+priv const ID_LEN: u64 = 43
+/// `__Host-` makes browsers refuse the cookie unless this very host set it over HTTPS.
+priv const SAFE_COOKIE: str = "__Host-session"
+priv const PLAIN_COOKIE: str = "session"
+
+priv fn cookie_name(options: SessionOptions) -> str { if options.secure { SAFE_COOKIE.clone() } else { PLAIN_COOKIE.clone() } }
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.wall().ns.to_u64() / 1_000_000 }
+
+/// 32 random bytes, too many to guess, in letters a cookie can hold.
+pub fn new_session_id() -> str needs { std.sys.Random } fails { std.sys.IoError } {
+    let bytes = std.sys.Random.bytes(32) catch { std.os.Errno { code } => fail std.sys.io_of(code, "random") }
+    std.enc.base64_str(bytes, .UrlNoPad)
+}
+
+/// Every id the browser sent that could be one of ours.
+priv fn sent_ids(req: http.Request) -> Vec<str> needs { Sessions } {
+    let name = cookie_name(Sessions.options())
+    let ids: Vec<str> = []
+    for part in (req.header("Cookie") ?? "").split(";") {
+        if http.Cookie.get(part, name) is .Some(id) { ids.push(id) }
+    }
+    ids
+}
+
+/// The id to go by. Two of them means another website on the same domain planted one, so neither counts.
+priv fn sent_id(req: http.Request) -> Option<str> needs { Sessions } {
+    let ids = sent_ids(req)
+    if ids.len() == 1 && ids[0].len() == ID_LEN { .Some(ids[0].clone()) } else { .None }
+}
+
+priv fn end_sent(req: http.Request) needs { Sessions } fails { std.sys.IoError } {
+    for id in sent_ids(req) { if id.len() == ID_LEN { Sessions.end(id)? } }
+}
+
+priv fn trouble(what: str, e: std.sys.IoError) needs { Sessions } { Sessions.report("couldn't $what: $e") }
+
+/// What else `sign_in` can be given.
+pub struct SignIn {
+    pub values: Vec<(str, str)> = []
+    pub round: Option<u64> = .None
+}
+
+/// Signs `who` in and answers with `res`, now carrying the cookie, so return what this gives you. Any
+/// session the browser had ends. Answers 503 instead when the session can't be saved.
+///
+/// `who` is your app's permanent id for them, never a name or email they typed: "Ada" and "ada" are two
+/// people here. An empty one is refused with a 500. `values` are there from the start, for a message
+/// on the next page: `sign_in(req, res, id, values: [("note", "Welcome")])`. `round` is for logins that
+/// check a password (see `sign_in_round`).
+pub fn sign_in(req: http.Request, move res: http.Response, who: str, extra: SignIn = SignIn {}) -> http.Response
+    needs { Sessions }
+{
+    if who == "" { Sessions.report("sign_in was given nobody to sign in"); return http.Response.status(500) }
+    try {
+        end_sent(req)?
+        let kept: Map<str, str> = Map.new()
+        for v in extra.values { kept.insert(v.0.clone(), v.1.clone()) }
+        let options = Sessions.options()
+        with_cookie(move res, options, Sessions.start(who, extra.round, kept)?, options.longest_days * DAY_MS / 1000)
+    } catch {
+        e => { trouble("sign someone in", e); http.Response.status(503) }
+    }
+}
+
+/// Read this before you look up someone's password, and give it to `sign_in`. If they change their
+/// password while the old one is still being checked, that sign-in then doesn't count.
+pub fn sign_in_round(who: str) -> u64 needs { Sessions } fails { std.sys.IoError } { Sessions.round(who)? }
+
+/// Ends this browser's session and answers with `res`, now removing the cookie. Return what this gives
+/// you: it is a 503 when the session couldn't be ended. List it with `r.post`, since any website can
+/// send people to a `r.get` address.
+pub fn sign_out(req: http.Request, move res: http.Response) -> http.Response needs { Sessions } {
+    try {
+        end_sent(req)?
+        // Some browsers otherwise show the last pages again from memory when someone goes back.
+        let out = with_cookie(move res, Sessions.options(), "", 0)
+        if out.header("Clear-Site-Data") is .Some(_) { out } else { out.with_header("Clear-Site-Data", "\"cache\"") }
+    } catch {
+        e => { trouble("sign someone out", e); http.Response.status(503) }
+    }
+}
+
+/// Ends every session `who` has, on every device. Call it once their new password is saved, then
+/// `sign_in` to keep the browser they are using. Call it too when an account is disabled or deleted.
+pub fn sign_out_everywhere(who: str) needs { Sessions } fails { std.sys.IoError } { Sessions.end_all(who)? }
+
+/// Who is signed in, as given to `sign_in`. It is `.None` too when the session can't be read.
+pub fn signed_in(req: http.Request) -> Option<str> needs { Sessions } {
+    if session(req) is .Some(s) { .Some(s.who.clone()) } else { .None }
+}
+
+priv fn session(req: http.Request) -> Option<Session> needs { Sessions } {
+    let id = sent_id(req) ?? return .None
+    try { Sessions.find(id)? } catch { e => { trouble("read a session", e); .None } }
+}
+
+/// A value kept in this browser's session, or "".
+pub fn session_value(req: http.Request, key: str) -> str needs { Sessions } {
+    if session(req) is .Some(s) { s.values.lookup(key) ?? "" } else { "" }
+}
+
+/// Keeps a small value until they sign out. A page that signs someone in gives it to `sign_in` instead. Answers `false` if nobody is signed in or it can't be saved.
+pub fn set_session_value(req: http.Request, key: str, value: str) -> bool needs { Sessions } {
+    change(req, key, .Some(value.clone())) is .Some(_)
+}
+
+/// Reads a value and removes it, so only one page shows it: for messages such as "Saved".
+pub fn take_session_value(req: http.Request, key: str) -> str needs { Sessions } {
+    if session_value(req, key) == "" { return "" }
+    if change(req, key, .None) is .Some(was) { was.values.lookup(key) ?? "" } else { "" }
+}
+
+priv fn change(req: http.Request, key: str, value: Option<str>) -> Option<Session> needs { Sessions } {
+    let id = sent_id(req) ?? return .None
+    try { Sessions.set(id, key, value)? } catch { e => { trouble("save a session", e); .None } }
+}
+
+priv fn with_cookie(move res: http.Response, options: SessionOptions, id: str, max_age: u64) -> http.Response {
+    let line = http.Cookie.format(cookie_name(options), id, http.CookieOptions { secure: options.secure, max_age: .Some(max_age) }) ?? ""
+    res.with_added_header("Set-Cookie", line)
+}
+
+/// Stops browsers and proxies keeping a page made for someone signed in, unless the page says
+/// otherwise. Stylesheets, scripts and fonts are the same for everyone, so they are left alone.
+priv fn keep_private(req: http.Request, move res: http.Response) -> http.Response {
+    for line in res.headers.split("\n") {
+        let low = std.text.lower(line)
+        if low.starts_with("set-cookie:") && low.contains("session=") { return res.with_header("Cache-Control", "no-store") }
+    }
+    if res.header("Cache-Control") is .Some(_) { return res }
+    for shared in ["text/css", "text/javascript", "application/javascript", "font/"] {
+        if res.content_type.starts_with(shared) { return res }
+    }
+    let sent = req.header("Cookie") ?? ""
+    let has = http.Cookie.get(sent, SAFE_COOKIE) is .Some(_) || http.Cookie.get(sent, PLAIN_COOKIE) is .Some(_)
+    if has { res.with_header("Cache-Control", "no-store") } else { res }
+}
+
+/// For tests: the header line a browser would send after getting `res`.
+/// `http.call(.Get, "/", redtag.cookies_from(res))`.
+pub fn cookies_from(res: http.Response) -> str {
+    let line = res.header("Set-Cookie") ?? ""
+    "Cookie: ${line[0..line.find(";") ?? line.len()]}"
+}
+
+// ── Keeping them ────────────────────────────────────────────────────────────────────────────
+
+priv fn hashed(kind: str, text: str) -> str { "$kind-${std.enc.hex_str(std.crypto.sha256(text))}" }
+
+/// The text of `path`, or `.None` when there is no such file.
+priv fn read_file(path: str) -> Option<str> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { path: at, kind } => if kind is .NotFound { .None } else { fail std.sys.io(kind, at) }
+        std.Malformed { .. } => fail std.sys.io(.Invalid, path)
+    }
+}
+
+/// How often `who` was signed out everywhere. A file that isn't a number is an error, never 0, which
+/// would bring ended sessions back.
+priv fn round_of(folder: str, who: str) -> u64 needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/${hashed("u", who)}"
+    let text = read_file(path)? ?? return 0
+    std.num.parse_u64(text) catch { _ => fail std.sys.io(.Invalid, path) }
+}
+
+priv fn load_session(folder: str, id: str, now: u64, options: SessionOptions) -> Option<Session> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let path = "$folder/${hashed("s", id)}"
+    let text = read_file(path)? ?? return .None
+    let s = std.json.decode<Session>(text) catch { _ => fail std.sys.io(.Invalid, path) }
+    let over = s.round != round_of(folder, s.who)?
+        || now >= after(s.seen, options.idle_days)
+        || now >= after(s.started, options.longest_days)
+        // The clock was wrong when it began, so its age means nothing.
+        || s.started > now + HOUR_MS
+    if over { .None } else { .Some(s) }
+}
+
+priv fn after(from: u64, days: u64) -> u64 { from.checked_add(days * DAY_MS) ?? std.u64.MAX }
+
+/// Runs `f` while no other thread or process changes the file `name`. Files share 256 locks, so a busy
+/// session doesn't hold up the others.
+priv fn alone<R>(folder: str, name: str, f: || -> R fails E) -> R needs { std.sys.Fs } fails { std.sys.IoError, E } {
+    std.sys.Fs.with_lock("$folder/lock-${name[2..4]}", .Exclusive, f)?
+}
+
+/// Makes `folder`, or checks that nobody else can use one that is there: whoever can write to it can
+/// sign in as anyone.
+priv fn private_folder(folder: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(folder)? { std.sys.Fs.create_dir_mode(folder, 0o700)? }
+    let st = std.sys.Fs.stat(folder)?
+    if !(st.kind is .Dir) || st.mode & 0o077 != 0 {
+        fail std.sys.io(.Invalid, "$folder (sessions need a folder only this user can open: chmod 700)")
+    }
+    folder.clone()
+}
+
+/// The most files one sign-in clears away. The next one carries on.
+priv const SWEEP: u64 = 500
+
+/// Deletes sessions nobody has used for so long that they are over, and half-written files from a crash.
+/// Answers whether it finished. It needs no lock, as a session that is over can't be renewed.
+priv fn sweep(folder: str, now: u64, options: SessionOptions) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let gone: u64 = 0
+    for f in std.sys.Fs.list(folder)? {
+        let keep_ms = if f.name.starts_with("s-") { options.idle_days * DAY_MS + 2 * HOUR_MS }
+            else if f.name.starts_with(".s-") || f.name.starts_with(".u-") { HOUR_MS }
+            else { continue }
+        let path = "$folder/${f.name}"
+        // Another copy of the app may have just cleared it.
+        let st = std.sys.Fs.stat(path) catch { e => { if e.kind is .NotFound { continue }; fail e } }
+        if now <= st.modified.ns.to_u64() / 1_000_000 + keep_ms { continue }
+        std.sys.Fs.remove(path) catch { e => { if e.kind is .NotFound { continue }; fail e } }
+        gone += 1
+        if gone == SWEEP { return false }
+    }
+    true
+}
+
+/// Losing this in a power cut only means signing in again, so it doesn't wait for the disk.
+priv fn save(folder: str, id: str, s: Session) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.write_atomic("$folder/${hashed("s", id)}", std.json.encode(s))?
+}
+
+/// Notes a visit. Reads again under the lock, since the session may have ended or changed meanwhile.
+priv fn visit(folder: str, id: str, now: u64, options: SessionOptions) -> Option<Session> needs { std.sys.Fs } fails { std.sys.IoError } {
+    alone(folder, hashed("s", id)) {
+        let found = load_session(folder, id, now, options)?
+        if found is .Some(s) { save(folder, id, Session { seen: now, ..s.clone() })? }
+        found
+    }?
+}
+
+priv fn set_in(folder: str, id: str, key: str, value: Option<str>, now: u64, options: SessionOptions) -> Option<Session>
+    needs { std.sys.Fs } fails { std.sys.IoError }
+{
+    alone(folder, hashed("s", id)) {
+        let found = load_session(folder, id, now, options)?
+        if found is .Some(was) {
+            let next = was.clone()
+            if value is .Some(v) { next.values.insert(key.clone(), v.clone()) } else { let _ = next.values.remove(key) }
+            save(folder, id, next)?
+        }
+        found
+    }?
+}
+
+priv fn end_in(folder: str, id: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = hashed("s", id)
+    let path = "$folder/$name"
+    if !std.sys.Fs.exists(path)? { return }
+    alone(folder, name) { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } }?
+    // A power cut mustn't bring it back.
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(folder))?
+}
+
+priv fn end_all_in(folder: str, who: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let name = hashed("u", who)
+    alone(folder, name) {
+        let next = round_of(folder, who)?.checked_add(1) ?? fail std.sys.io(.Invalid, name)
+        std.sys.Fs.write_durable("$folder/$name", "$next", .Stable)?
+    }?
+}
+
+priv fn checked_options(options: SessionOptions) -> SessionOptions fails { std.sys.IoError } {
+    for days in [options.idle_days, options.longest_days] {
+        if days == 0 || days > 400 { fail std.sys.io(.Invalid, "SessionOptions (days go from 1 to 400, as long as browsers keep a cookie)") }
+    }
+    options
+}
+
+/// Keeps each session in a small file in `folder`, so they outlast restarts and crashes, and several
+/// copies of the app on one machine can share them. Give it a folder of its own, outside anything
+/// you serve or commit. It is made if missing, inside a folder that must exist.
+///
+/// In tests, provide `std.sys.MemFs`, `std.sys.Clock.Test`, `std.sys.Random.Live` and `std.sys.Stdio.Null`
+/// before it to keep sessions in memory.
+pub layer Sessions.Folder(folder: str, chosen: SessionOptions): Sessions
+    needs { std.sys.Fs, std.sys.Clock, std.sys.Random, std.sys.Stdio } fails { std.sys.IoError }
+{
+    let home: str = private_folder(folder)?
+    let used: SessionOptions = checked_options(chosen)?
+    let swept: std.sync.Atomic<u64> = std.sync.Atomic.new<u64>(0)
+
+    fn options() -> SessionOptions { used }
+    fn report(problem: str) { std.sys.Stdio.eprintln("redtag: $problem") }
+    fn start(who: str, round: Option<u64>, values: Map<str, str>) -> str fails { std.sys.IoError } {
+        let now = now_ms()
+        let last = swept.load(.Relaxed)
+        if now > last + HOUR_MS {
+            swept.store(now, .Relaxed)
+            let done = sweep(home, now, used) catch { e => { std.sys.Stdio.eprintln("redtag: couldn't clear old sessions: $e"); true } }
+            if !done { swept.store(last, .Relaxed) }
+        }
+        let id = new_session_id()?
+        let s = Session { who: who.clone(), values: values.clone(), started: now, seen: now, round: round ?? round_of(home, who)? }
+        save(home, id, s)?
+        id
+    }
+    fn find(id: str) -> Option<Session> fails { std.sys.IoError } {
+        let now = now_ms()
+        let found = load_session(home, id, now, used)?
+        let due = if found is .Some(s) { now >= (s.seen.checked_add(HOUR_MS) ?? std.u64.MAX) } else { false }
+        if !due { return found }
+        // A full disk shouldn't sign everyone out.
+        visit(home, id, now, used) catch { e => { std.sys.Stdio.eprintln("redtag: couldn't note a visit: $e"); found } }
+    }
+    fn set(id: str, key: str, value: Option<str>) -> Option<Session> fails { std.sys.IoError } {
+        set_in(home, id, key, value, now_ms(), used)?
+    }
+    fn end(id: str) fails { std.sys.IoError } { end_in(home, id)? }
+    fn end_all(who: str) fails { std.sys.IoError } { end_all_in(home, who)? }
+    fn round(who: str) -> u64 fails { std.sys.IoError } { round_of(home, who)? }
+}

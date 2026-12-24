@@ -1,0 +1,217 @@
+namespace redtag
+
+bundle Fakes = { std.sys.MemFs, std.sys.Clock.Test, std.sys.Random.Live, std.sys.Stdio.Null }
+
+fn login(req: http.Request, who: str) -> http.Response needs { Sessions } {
+    redtag.sign_in(req, redtag.redirect(req, "/"), who)
+}
+fn who_am_i(req: http.Request) -> Html needs { Sessions } { redtag.t(redtag.signed_in(req) ?? "nobody") }
+
+layer Club: Pages needs { Sessions } {
+    fn routes(mut r: Routes) {
+        r.get("/", { req: http.Request => who_am_i(req) })
+        r.get("/open") { _: http.Request => redtag.t("open") }
+        r.get("/cached") { _: http.Request => redtag.reply(redtag.t("x")).with_header("Cache-Control", "private, max-age=60") }
+        r.post("/login/{who}") { input: (http.Request, str) => login(input.0, input.1) }
+        r.post("/logout") { req: http.Request => redtag.sign_out(req, redtag.redirect(req, "/")) }
+        r.post("/set/{v}") { input: (http.Request, str) => redtag.t("${redtag.set_session_value(input.0, "note", input.1)}") }
+        r.get("/take") { req: http.Request => redtag.t(redtag.take_session_value(req, "note")) }
+        r.post("/welcome/{who}") { i: (http.Request, str) => redtag.sign_in(i.0, redtag.reply(redtag.t("")), i.1, values: [("note", "Welcome")]) }
+        r.get("/style.css") { _: http.Request => http.Response.text(200, "p{}").with_content_type("text/css") }
+        r.post("/careless") { req: http.Request => redtag.sign_in(req, redtag.reply(redtag.t("")).with_header("Cache-Control", "public"), "ada") }
+        r.post("/nobody") { req: http.Request => redtag.sign_in(req, redtag.reply(redtag.t("")), "") }
+        r.post("/hook") { _: http.Request => redtag.t("hooked") }
+    }
+    fn open_to_other_sites(req: http.Request) -> bool { req.path() == b"/hook" }
+}
+
+fn text_at(path: str, cookies: str = "") -> str needs { http.App } { body_text(http.call(.Get, path, cookies)) }
+
+test "signing in and out" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        assert text_at("/") == "nobody"
+        let res = http.call(.Post, "/login/ada")
+        let line = res.header("Set-Cookie") ?? ""
+        assert res.status == 303
+        assert line.starts_with("__Host-session=")
+        assert line.ends_with("; Path=/; Max-Age=2592000; SameSite=Lax; Secure; HttpOnly")
+        assert res.header("Cache-Control") == .Some("no-store")
+        let ada = redtag.cookies_from(res)
+        assert text_at("/", ada) == "ada"
+        let out = http.call(.Post, "/logout", ada)
+        assert (out.header("Set-Cookie") ?? "").contains("Max-Age=0")
+        assert out.header("Clear-Site-Data") == .Some("\"cache\"")
+        assert text_at("/", ada) == "nobody"
+    }
+}
+
+test "signing in again gives a new id and ends the old session" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        let ada = redtag.cookies_from(http.call(.Post, "/login/ada"))
+        let bob = redtag.cookies_from(http.call(.Post, "/login/bob", ada))
+        assert ada != bob
+        assert text_at("/", ada) == "nobody"
+        assert text_at("/", bob) == "bob"
+    }
+}
+
+test "an id we didn't hand out is nobody, and signing in doesn't adopt it" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        for id in ["", "x", "../../../etc/passwd", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"] {
+            let planted = "Cookie: __Host-session=$id"
+            assert text_at("/", planted) == "nobody"
+            assert redtag.cookies_from(http.call(.Post, "/login/ada", planted)) != planted
+            assert text_at("/", planted) == "nobody"
+        }
+        // Two cookies: another site on the domain planted one.
+        let bob = redtag.cookies_from(http.call(.Post, "/login/bob"))
+        assert text_at("/", bob) == "bob"
+        assert text_at("/", "$bob; __Host-session=AAAA") == "nobody"
+        assert text_at("/", "$bob; theme=dark") == "bob"
+        let _ = http.call(.Post, "/logout", "$bob; __Host-session=AAAA")
+        assert text_at("/", bob) == "nobody"
+        // The cookie without its prefix could have been set by another subdomain.
+        let ada = redtag.cookies_from(http.call(.Post, "/login/ada"))
+        assert text_at("/", ada.replace("__Host-", "")) == "nobody"
+    }
+}
+
+test "values, and signing out everywhere" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        let ada = redtag.cookies_from(http.call(.Post, "/login/ada"))
+        let phone = redtag.cookies_from(http.call(.Post, "/login/ada"))
+        let bob = redtag.cookies_from(http.call(.Post, "/login/bob"))
+        assert body_text(http.call(.Post, "/set/hi")) == "false"
+        assert body_text(http.call(.Post, "/set/hi", ada)) == "true"
+        assert text_at("/take", phone) == ""
+        assert text_at("/take", ada) == "hi"
+        assert text_at("/take", ada) == ""
+        redtag.sign_out_everywhere("ada")?
+        assert text_at("/", ada) == "nobody"
+        assert text_at("/", phone) == "nobody"
+        assert body_text(http.call(.Post, "/set/hi", ada)) == "false"
+        assert text_at("/", bob) == "bob"
+        assert text_at("/", redtag.cookies_from(http.call(.Post, "/login/ada"))) == "ada"
+    }
+}
+
+/// Milliseconds after `now`, as a duration.
+fn ms(n: u64) -> std.time.Duration { std.time.millis(n.to_i64()) }
+
+test "sessions run out" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}) } {
+        let id = Sessions.start("ada", .None, Map.new())?
+        std.sys.Clock.Test.advance(ms(14 * DAY_MS - 1))
+        assert Sessions.find(id)? is .Some(_)
+        std.sys.Clock.Test.advance(ms(14 * DAY_MS - 1))
+        assert Sessions.set(id, "k", .Some("v"))? is .Some(_)
+        // That was a change, not a visit, so only the first two weeks were renewed.
+        std.sys.Clock.Test.advance(ms(1))
+        assert Sessions.find(id)? is .None
+        assert Sessions.set(id, "k", .Some("v"))? is .None
+
+        let busy = Sessions.start("ada", .None, Map.new())?
+        for _ in 0..29 {
+            std.sys.Clock.Test.advance(ms(DAY_MS))
+            assert Sessions.find(busy)? is .Some(_)
+        }
+        std.sys.Clock.Test.advance(ms(DAY_MS))
+        assert Sessions.find(busy)? is .None
+    }
+}
+
+test "a sign-in that began before signing out everywhere doesn't count" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        let round = redtag.sign_in_round("ada")?
+        redtag.sign_out_everywhere("ada")?
+        let late = Sessions.start("ada", .Some(round), Map.new())?
+        assert Sessions.find(late)? is .None
+        let fine = Sessions.start("ada", .Some(redtag.sign_in_round("ada")?), Map.new())?
+        assert Sessions.find(fine)? is .Some(_)
+    }
+}
+
+test "values given when signing in, and nobody to sign in" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        let ada = redtag.cookies_from(http.call(.Post, "/welcome/ada"))
+        assert text_at("/take", ada) == "Welcome"
+        let res = http.call(.Post, "/nobody")
+        assert res.status == 500 && res.header("Set-Cookie") is .None
+    }
+}
+
+test "options that make no sense stop the app from starting" {
+    for days in [0u64, 401, std.u64.MAX] {
+        let ok = try { provide { Fakes, Sessions.Folder("sessions", SessionOptions { idle_days: days }) } { true } } catch { std.sys.IoError { .. } => false }
+        assert !ok
+    }
+}
+
+test "a session from the future is over" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}) } {
+        let id = Sessions.start("ada", .None, Map.new())?
+        for t in [3 * DAY_MS, std.u64.MAX] {
+            save("sessions", id, Session { who: "ada", started: t, seen: t, round: 0 })?
+            assert Sessions.find(id)? is .None
+        }
+    }
+}
+
+test "the largest numbers in a file don't crash the app" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}) } {
+        let id = Sessions.start("ada", .None, Map.new())?
+        save("sessions", id, Session { who: "ada", started: 0, seen: std.u64.MAX, round: 0 })?
+        assert Sessions.find(id)? is .Some(_)
+        std.sys.Fs.write_atomic("sessions/${hashed("u", "ada")}", "${std.u64.MAX}")?
+        assert (try Sessions.end_all("ada")) is .Err(_)
+        assert Sessions.find(id)? is .None
+    }
+}
+
+test "a damaged file is an error, not a way in" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}) } {
+        let id = Sessions.start("ada", .None, Map.new())?
+        std.sys.Fs.write("sessions/${hashed("u", "ada")}", [120])?
+        assert (try Sessions.find(id)) is .Err(_)
+        std.sys.Fs.write("sessions/${hashed("s", id)}", [123])?
+        assert (try Sessions.find(id)) is .Err(_)
+    }
+}
+
+test "the files don't hold the id" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}) } {
+        let id = Sessions.start("ada", .None, Map.new())?
+        for f in std.sys.Fs.list("sessions")? {
+            assert !f.name.contains(id)
+            assert !(std.sys.Fs.read_text("sessions/${f.name}")?).contains(id)
+        }
+    }
+}
+
+test "pages for someone signed in aren't cached" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        let ada = redtag.cookies_from(http.call(.Post, "/login/ada"))
+        assert http.call(.Get, "/", ada).header("Cache-Control") == .Some("no-store")
+        assert http.call(.Get, "/nowhere", ada).header("Cache-Control") == .Some("no-store")
+        assert http.call(.Get, "/cached", ada).header("Cache-Control") == .Some("private, max-age=60")
+        assert http.call(.Get, "/style.css", ada).header("Cache-Control") is .None
+        assert http.call(.Post, "/careless").header("Cache-Control") == .Some("no-store")
+        assert http.call(.Get, "/open").header("Cache-Control") is .None
+    }
+}
+
+test "other websites can't send changes" {
+    provide { Fakes, Sessions.Folder("sessions", SessionOptions {}), Club, App } {
+        for ok in ["", "Sec-Fetch-Site: same-origin", "Sec-Fetch-Site: none", "Origin: http://localhost", "Origin: https://LOCALHOST",
+            "Host: app.example:443\r\nOrigin: https://app.example", "Host: app.example\r\nOrigin: http://app.example:80",
+            "Sec-Fetch-Site: same-origin\r\nOrigin: https://behind-a-proxy.example"] {
+            assert http.call(.Post, "/logout", ok).status == 303
+        }
+        for bad in ["Sec-Fetch-Site: cross-site", "Sec-Fetch-Site: same-site", "Origin: https://evil.example", "Origin: null",
+            "Origin: http://localhost.evil.example", "Origin: http://localhost:1", "Host: app.example:80\r\nOrigin: https://app.example", "Sec-Fetch-Site: cross-site\r\nOrigin: http://localhost"] {
+            assert http.call(.Post, "/logout", bad).status == 403
+            assert http.call(.Post, "/hook", bad).status == 200
+            assert http.call(.Get, "/open", bad).status == 200
+        }
+    }
+}

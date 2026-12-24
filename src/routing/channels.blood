@@ -2,13 +2,20 @@
 ///
 ///     r.live("/chat/{id}/updates", chat_updates)
 ///
-///     fn chat_updates(id: u64) -> redtag.Follow { redtag.follow("chat-$id") }
+///     fn chat_updates(input: (http.Request, u64)) -> Option<redtag.Follow> needs { redtag.Sessions, Db } {
+///         let (req, id) = input
+///         if Db.can_read(redtag.signed_in(req) ?? "", id) { .Some(redtag.follow("chat-$id")) } else { .None }
+///     }
 ///
 ///     redtag.publish("chat-42", redtag.html"<p>Hi</p>")
 ///
 /// An open browser is a few hundred bytes on the server's event loop, not a thread. Each channel
 /// remembers its latest events, so a browser that drops out carries on where it left off. That
 /// memory goes with the process: save anything that matters before you publish it.
+///
+/// While a browser is connected, the page function runs again every 15 seconds. Once it says no, because
+/// the person signed out or lost access, the browser gets an `ended` event and nothing more. It also does
+/// when the function hasn't answered for a minute, so keep it quick.
 namespace redtag
 
 /// The most one channel remembers.
@@ -19,9 +26,19 @@ priv const KEEP_NS: u64 = 300_000_000_000
 /// The most channels remembered at once. The one idle longest makes way, if nobody is following it.
 priv const KEEP_CHANNELS: u64 = 10_000
 
+/// How often a browser's right to a channel is checked again, and on how many threads.
+priv const RECHECK_MS: u64 = 15_000
+priv const CHECKERS: u64 = 8
+/// A browser whose check has had no answer for this long is stopped, in case the answer is no.
+priv const UNCHECKED_NS: u64 = 60_000_000_000
+
 /// The event a browser gets when it asked for more than the channel still remembers. Load the
 /// content again on it: `hx-trigger="sse:missed"`.
 pub const MISSED: str = "missed"
+
+/// The event a browser gets when it may no longer hear the channel. Load the content again on it, as for
+/// `missed`: the page then decides whether to show it or ask them to sign in.
+pub const ENDED: str = "ended"
 
 /// Which channel a browser should hear, and from where.
 pub struct Follow {
@@ -60,6 +77,15 @@ pub shareable service Channels {
     /// is kept by connection, which `leave` always names.
     priv fn expect(conn: http.ConnId, move follow: Follow, last_id: str)
     priv fn join(conn: http.ConnId)
+    /// Keeps how `conn` asked to follow, so that `recheck` can ask again.
+    priv fn remember(conn: http.ConnId, route: u32, req: http.Request)
+    /// The connections to check now, leaving out those still being checked. Stops any that are overdue.
+    priv fn due() -> Vec<http.ConnId>
+    /// `conn` may go on hearing its channel.
+    priv fn allowed(conn: http.ConnId)
+    priv fn asked(conn: http.ConnId) -> Option<Asked>
+    /// Sends `conn` an `ended` event, then nothing more.
+    priv fn stop(conn: http.ConnId)
     priv fn leave(conn: http.ConnId)
     priv fn drain() -> Vec<http.SseDelivery>
     priv fn followers(channel: str) -> u64
@@ -80,6 +106,17 @@ priv struct Channel {
 
 priv struct Want { follow: Follow, last_id: str }
 
+/// The request that opened a live page.
+priv struct Asked {
+    conn: http.ConnId
+    route: u32
+    req: http.Request
+    channel: str = ""
+    /// When it was last allowed, and whether it is being checked again.
+    allowed_ns: u64
+    checking: bool = false
+}
+
 /// Everything the channels know, behind one lock.
 priv struct Board {
     /// Tells this process's event ids from an earlier one's.
@@ -92,6 +129,7 @@ priv struct Board {
     joined: Map<u64, str> = Map.new()
     /// What connections asked for, until they join.
     wants: Map<u64, Want> = Map.new()
+    asked: Map<u64, Asked> = Map.new()
     outgoing: Vec<http.SseDelivery> = []
 }
 
@@ -207,6 +245,7 @@ priv fn Board.join(mut b: Board, conn: http.ConnId, now: u64) {
 
 priv fn Board.leave(mut b: Board, conn: http.ConnId, now: u64) {
     let _ = b.wants.remove(conn.raw())
+    let _ = b.asked.remove(conn.raw())
     let .Some(name) = b.joined.remove(conn.raw()) else { return }
     if b.channels.index_of_str_opt(name) is .Some(at) {
         b.channels.with_value_mut(at, { mut c =>
@@ -215,6 +254,35 @@ priv fn Board.leave(mut b: Board, conn: http.ConnId, now: u64) {
         })
     }
     if b.outgoing.any({ d => d.conn.raw() == conn.raw() }) { b.outgoing.retain({ d => d.conn.raw() != conn.raw() }) }
+}
+
+/// Drops what was on its way to `conn` and leaves only the notice. The connection itself stays open
+/// until the browser closes it.
+priv fn Board.stop(mut b: Board, conn: http.ConnId, now: u64) {
+    if !b.joined.contains(conn.raw()) { return }
+    b.leave(conn, now)
+    b.outgoing.push(http.SseDelivery { conn, frame: http.SseFrame { event: ENDED.clone(), id: "", data: "" } })
+}
+
+/// The connections to check, now marked as being checked.
+priv fn Board.due(mut b: Board, now: u64) -> Vec<http.ConnId> {
+    let late: Vec<http.ConnId> = []
+    let next: Vec<http.ConnId> = []
+    for a in b.asked.values_view() {
+        if !b.joined.contains(a.conn.raw()) { continue }
+        if now > a.allowed_ns && now - a.allowed_ns > UNCHECKED_NS { late.push(a.conn) }
+        else if !a.checking { next.push(a.conn) }
+    }
+    for conn in late { b.stop(conn, now) }
+    for conn in next { b.mark(conn, .None) }
+    next
+}
+
+/// Notes that `conn` is being checked, or was allowed at a time.
+priv fn Board.mark(mut b: Board, conn: http.ConnId, allowed: Option<u64>) {
+    if b.asked.remove(conn.raw()) is .Some(a) {
+        let _ = b.asked.put(conn.raw(), Asked { allowed_ns: allowed ?? a.allowed_ns, checking: allowed is .None, ..a })
+    }
 }
 
 priv fn Board.forget(mut b: Board, name: str) {
@@ -266,6 +334,31 @@ pub layer Channels.Live: Channels needs { std.sys.Random, std.sys.Clock } fails 
         std.sync.Shared.with_mutex(board, { mut b => b.join(conn, now) })
         wake_all(server)
     }
+    fn remember(conn: http.ConnId, route: u32, req: http.Request) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(board, { mut b => let _ = b.asked.put(conn.raw(), Asked { conn, route, req: req.clone(), allowed_ns: now }) })
+    }
+    fn due() -> Vec<http.ConnId> {
+        let now = std.sys.Clock.now()
+        let next = std.sync.Shared.with_mutex(board, { mut b => b.due(now) })
+        wake_all(server)
+        next
+    }
+    fn allowed(conn: http.ConnId) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(board, { mut b => b.mark(conn, .Some(now)) })
+    }
+    fn asked(conn: http.ConnId) -> Option<Asked> {
+        std.sync.Shared.with_mutex(board, { mut b =>
+            let name = b.joined.lookup(conn.raw()) ?? ""
+            if b.asked.lookup(conn.raw()) is .Some(a) { .Some(Asked { channel: name, ..a }) } else { .None }
+        })
+    }
+    fn stop(conn: http.ConnId) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(board, { mut b => b.stop(conn, now) })
+        wake_all(server)
+    }
     fn leave(conn: http.ConnId) {
         let now = std.sys.Clock.now()
         std.sync.Shared.with_mutex(board, { mut b => b.leave(conn, now) })
@@ -277,6 +370,42 @@ pub layer Channels.Live: Channels needs { std.sys.Random, std.sys.Clock } fails 
         std.sync.Shared.with_mutex(board, { mut b =>
             if b.channels.get_view_str(channel) is .Some(c) { c.followers.len() } else { 0 }
         })
+    }
+}
+
+/// Asks an open live page again whether it may still hear its channel.
+priv fn recheck(conn: http.ConnId) needs { Pages, Channels } {
+    let a = Channels.asked(conn) ?? return
+    let same = if run_page(a.route, a.req).follow is .Some(f) { f.channel == a.channel } else { false }
+    if same { Channels.allowed(conn) } else { Channels.stop(conn) }
+}
+
+priv fn check_loop(todo: std.sync.Channel<http.ConnId>) needs { Pages, Channels } {
+    while (try todo.recv()).ok() is .Some(conn) { recheck(conn) }
+}
+
+/// Hands the checkers every open live page each 15 seconds, until the server is `done`. A slow page
+/// holds up one checker, not the rest.
+priv fn keep_checking(done: std.sync.Atomic<bool>, room: u64) needs { Pages, Channels, std.sys.Clock, std.tasks.Tasks } {
+    let todo = std.sync.Channel.new<http.ConnId>(room)
+    defer std.sync.Channel.release(move todo)
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..CHECKERS {
+            let t = fork { check_loop(todo) }
+            tasks.push_linear(move t)
+        }
+        let waited: u64 = 0
+        while !done.load(.Acquire) {
+            std.tasks.sleep(std.time.millis(200)) ?? break
+            waited += 200
+            if waited < RECHECK_MS { continue }
+            waited = 0
+            // Each connection is waiting at most once, so they all fit.
+            for conn in Channels.due() { let _ = todo.try_send(conn) }
+        }
+        std.sync.Channel.close(todo)
+        for t in move tasks { t.join_ok() }
     }
 }
 
@@ -395,6 +524,39 @@ test "a channel started again after being forgotten doesn't pass for the old one
     assert !b.channels.contains_str("a")
     for t in ["three", "four", "five"] { let _ = b.publish("a", "m", t, KEEP_NS + 1) }
     assert test_join(mut b, 1, redtag.follow("a"), "9-2") == "1:missed: 1:m:three 1:m:four 1:m:five"
+}
+
+test "a browser that is stopped gets a notice, then nothing" {
+    let b = test_board()
+    let _ = test_join(mut b, 1, redtag.follow("a"))
+    let _ = test_join(mut b, 2, redtag.follow("a"))
+    let _ = b.publish("a", "m", "on its way", 0)
+    b.stop(test_conn(1), 0)
+    assert test_going_out(mut b) == "2:m:on its way 1:ended:"
+    let _ = b.publish("a", "m", "secret", 0)
+    assert test_going_out(mut b) == "2:m:secret"
+    b.stop(test_conn(9), 0)
+    assert b.outgoing.is_empty()
+}
+
+test "a live page is checked once at a time, and stopped when its check gets no answer" {
+    let b = test_board()
+    let raw = std.bytes.Bytes.new()
+    raw.push_str("GET /live HTTP/1.1\r\nHost: x\r\n\r\n")
+    let scan: u64 = 0
+    let .Whole(wire) = http.next_request(raw.view_of(), mut scan, 1024) else { fail std.sys.io(.Invalid, "request") }
+    let req = http.Request.from_wire(wire, move raw)
+    for n in [1u32, 2] {
+        let _ = b.asked.put(test_conn(n).raw(), Asked { conn: test_conn(n), route: 0, req: req.clone(), allowed_ns: 0 })
+        let _ = test_join(mut b, n, redtag.follow("a"))
+    }
+    assert b.due(1).len() == 2
+    assert b.due(2).is_empty()
+    b.mark(test_conn(2), .Some(UNCHECKED_NS))
+    let next = b.due(UNCHECKED_NS + 1)
+    assert next.len() == 1 && next[0] == test_conn(2)
+    assert test_going_out(mut b) == "1:ended:"
+    assert b.asked.len() == 1
 }
 
 test "a browser that hangs up before it joins leaves nothing behind" {

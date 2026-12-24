@@ -27,7 +27,7 @@ fn pack(_req: http.Request, at: PackAt) -> Html { redtag.t(at.url()) }
 fn file(_req: http.Request, at: FileAt) -> Html { redtag.t(at.rest) }
 fn delete_chat(req: http.Request, at: DeleteChatAt) -> Html needs { Users } { redtag.t("${Users.who(req) ?? ""} deleted ${at.id}") }
 
-fn signed_in(req: http.Request) -> Option<http.Response> needs { Users } {
+fn must_sign_in(req: http.Request) -> Option<http.Response> needs { Users } {
     if Users.who(req) is .Some(_) { .None } else { .Some(redtag.redirect(req, "/login")) }
 }
 fn admin_only(req: http.Request) -> Option<http.Response> needs { Users } {
@@ -49,7 +49,7 @@ layer Big: Pages needs { Users } {
         r.at(file)
         r.mount("/blog") { r => blog_routes(mut r) }
         r.get("/touch-icon{suffix}.png", one)
-        r.guard("signed in", { req => signed_in(req) }) { r =>
+        r.guard("signed in", { req => must_sign_in(req) }) { r =>
             r.get("/dashboard", page)
             r.post_at(delete_chat)
             r.guard("admin", { req => admin_only(req) }) { r => r.mount("/admin") { r => r.get("/", page) } }

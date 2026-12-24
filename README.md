@@ -31,7 +31,7 @@ It has a home page, htmx search and Markdown posts, styled with Tailwind and Bas
 - **`redtag.html"..."`** writes HTML with `$name` and `${expr}` holes. Use `"""` blocks for several lines.
 - **Elements**: `redtag.div([redtag.t("Hi")], cls: "card", id: "x")`. Attributes without a named field go in `extra: [("data-x", "1")]`. `redtag.el` makes any other element.
 - **`redtag.respond(req, body, { b => layout(b) })`** sends only `body` to htmx and the whole layout to a browser. Boosted links and history restores get the whole page.
-- **`redtag.document(title, head, body)`** is a complete HTML page.
+- **`redtag.document(title, head, body)`** is a complete HTML page. It tells htmx not to keep copies of pages in the browser, which Back would show even after signing out. For a public site, `htmx_history: true` allows them.
 - **`redtag.query(req, "q")`** and **`redtag.form_value(req, "name")`** read one value.
 - **`redtag.redirect(req, url)`** moves the browser on after a form, with or without htmx.
 - **`redtag.cdn.htmx()`** is the htmx script tag, at a pinned version.
@@ -95,6 +95,47 @@ fn create(req: http.Request) -> http.Response needs { Db } {
 
 `form.error("year")` and `form.value("year")` give the message and what was typed, to show the form again. `form.fail("title", "Too long")` adds your own message. File uploads aren't supported yet.
 
+### Signing in
+
+```rust
+fn login(req: http.Request) -> http.Response needs { Db, redtag.Sessions } {
+    let form = redtag.read_form(req)
+    let .Some(user) = Db.check_password(form.value("email"), form.value("password")) else { return login_page(req) }
+    redtag.sign_in(req, redtag.redirect(req, "/"), "${user.id}")
+}
+
+fn must_sign_in(req: http.Request) -> Option<http.Response> needs { Db, redtag.Sessions } {
+    if Db.active_user(redtag.signed_in(req) ?? "") is .Some(_) { .None } else { .Some(redtag.redirect(req, "/login")) }
+}
+
+r.post("/login", login)
+r.post("/logout") { req => redtag.sign_out(req, redtag.redirect(req, "/")) }
+r.guard("signed in", must_sign_in) { r => r.get("/account", account) }
+```
+
+Say where to keep sessions in `main`, before your pages: `redtag.Sessions.Folder("sessions", redtag.SessionOptions {})`. They are small files in a private folder, so people stay signed in when the app restarts. Add the folder to `.gitignore`. For a database, write your own `redtag.Sessions` layer.
+
+- **The cookie holds only a random id**, and the folder only its hash. Signing out ends the session itself, so a copied cookie stops working.
+- **`who` is a permanent id**, such as a user's number. Don't use a name or email they typed: "Ada" and "ada" would be two people.
+- **`redtag.sign_out_everywhere(who)`** ends their sessions on every device. Call it after a password change, and when you disable or delete an account.
+- **Sign out with `r.post`**, never `r.get`: any website can send someone to a `GET` address.
+- **`redtag.set_session_value`**, `session_value` and `take_session_value` keep small values. Taking one removes it, for messages such as "Saved". For a message after signing in, use `sign_in(req, res, id, values: [("note", "Welcome")])`.
+- **Sessions last** 14 days without a visit (an open live page counts as one) and 30 days at most (`redtag.SessionOptions`). There is no session until someone signs in.
+- **Pages for someone signed in aren't cached**, unless they set their own `Cache-Control`.
+- **Safari** doesn't accept the cookie on `http://localhost`. Use another browser, or set `secure: false` on your own machine only.
+
+Redtag doesn't hash passwords or limit login attempts, so your app must do both. Checking a password takes a moment: read `redtag.sign_in_round(who)` first and pass it on with `sign_in(req, res, id, round: .Some(round))`, so a login with the old password doesn't count if the password changes meanwhile.
+
+#### Requests from other websites
+
+Another website can't submit a form or send any other change to your app: the answer is 403, signed in or not. Programs that aren't browsers can. If a sign-in or payment service posts back through the browser, allow that one address and check there who is asking:
+
+```rust
+fn open_to_other_sites(req: http.Request) -> bool { req.path() == b"/auth/callback" }
+```
+
+`GET` pages aren't checked, so they must never change anything. If you run behind a proxy, have it pass on the real host (nginx: `proxy_set_header Host $host`), or some older browsers will be refused.
+
 ### Live updates
 
 A browser follows a named channel, and any page can publish to it:
@@ -102,7 +143,10 @@ A browser follows a named channel, and any page can publish to it:
 ```rust
 r.live("/chat/{id}/updates", updates)
 
-fn updates(id: u64) -> redtag.Follow { redtag.follow("chat-$id") }
+fn updates(input: (http.Request, u64)) -> Option<redtag.Follow> needs { redtag.Sessions, Db } {
+    let (req, id) = input
+    if Db.can_read(redtag.signed_in(req) ?? "", id) { .Some(redtag.follow("chat-$id")) } else { .None }
+}
 
 fn say(req: http.Request) -> redtag.Html needs { redtag.Channels } {
     let _ = redtag.publish("chat-42", redtag.html"<p>Hi</p>")
@@ -123,7 +167,7 @@ On the page, use htmx's [SSE extension](https://htmx.org/extensions/sse/):
 - **`redtag.follow("reply-7").from_start()`** sends everything remembered first. Use it for a reply that is still being written, so a reloaded page picks up where it was.
 - **`redtag.publish(channel, html, "done")`** names the event, for `sse-swap="done"` or `sse-close="done"`.
 - **A `missed` event** means the channel no longer remembers everything the browser needs, after a long gap or a restart. Load the content again: `hx-get="/chat/42" hx-trigger="sse:missed"`.
-- **Check who is asking.** `updates` can return an `Option<redtag.Follow>`, where `.None` shows the 404 page, or put it inside a `guard`.
+- **Check who is asking**, as above: `.None` shows the 404 page. For a channel anyone may hear, return a plain `redtag.Follow`. `updates` runs again every 15 seconds while a browser is connected, so keep it quick (no answer for a minute counts as no) and don't change anything in it. Once it says no, because someone signed out or lost access, the browser gets an `ended` event and nothing more. Load the content again on that too: `hx-trigger="sse:missed, sse:ended"`. The page then decides whether to show it or ask them to sign in.
 - **Save anything that matters** before publishing it. Channels live in one process's memory, and are forgotten after 5 quiet minutes.
 
 ### Background jobs
@@ -274,7 +318,7 @@ Every file under `src/` declares `namespace redtag`, so moving one doesn't chang
 
 ## Not here yet
 
-Sessions and file uploads.
+File uploads, and sessions for people who aren't signed in.
 
 ## Credits
 

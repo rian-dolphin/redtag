@@ -8,5 +8,5 @@ test "a document escapes its title and keeps its head and body" {
     assert text.contains("<html lang=\"en-IE\">")
     assert text.contains("<title>A &amp; &lt;b&gt;</title>")
     assert text.contains("<meta name=\"a\">")
-    assert text.contains("<body><p>Hi</p></body>")
+    assert text.contains("<body hx-history=\"false\"><p>Hi</p></body>")
 }
