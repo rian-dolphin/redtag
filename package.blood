@@ -1,7 +1,6 @@
-/// HTML-first web apps in Blood: safe `hyper.html"..."` literals, elements, pages and htmx.
-/// The package is `hyper`, not `hyperblood`, because its name has to match its namespace.
+/// HTML-first web apps in Blood: safe `redtag.html"..."` literals, elements, pages and htmx.
 Package {
-    name: "hyper"
+    name: "redtag"
     version: "0.1.1"
     src: "src"
     deps: [

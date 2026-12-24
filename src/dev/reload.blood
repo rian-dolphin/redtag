@@ -1,23 +1,23 @@
-/// The app's side of live reload: `hyper.serve` adds a small script to each full page when
-/// `hyper.dev.run` started the app, and does nothing here otherwise.
-namespace hyper.dev
+/// The app's side of live reload: `redtag.serve` adds a small script to each full page when
+/// `redtag.dev.run` started the app, and does nothing here otherwise.
+namespace redtag.dev
 
-/// The environment variable `hyper.dev.run` sets to this run's id.
-pub const RUN_VAR: str = "HYPER_DEV_RUN"
+/// The environment variable `redtag.dev.run` sets to this run's id.
+pub const RUN_VAR: str = "REDTAG_DEV_RUN"
 
-const LIVE_PATH: str = "/_hyper/live"
-const SCRIPT_PATH: str = "/_hyper/live.js"
+const LIVE_PATH: str = "/_redtag/live"
+const SCRIPT_PATH: str = "/_redtag/live.js"
 
 /// Asks for the run id a few times a second and reloads once a new run answers. A failed request
 /// means the app is restarting, so it just asks again.
 const SCRIPT: str = """
     (() => {
-      if (window.hyperLive) return;
-      window.hyperLive = true;
+      if (window.redtagLive) return;
+      window.redtagLive = true;
       const run = new URL(document.currentScript.src).searchParams.get("run");
       const ask = async () => {
         try {
-          const res = await fetch("/_hyper/live", { cache: "no-store" });
+          const res = await fetch("/_redtag/live", { cache: "no-store" });
           if (res.ok && (await res.text()) !== run) return location.reload();
         } catch {}
         setTimeout(ask, 300);

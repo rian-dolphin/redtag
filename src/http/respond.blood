@@ -1,5 +1,5 @@
 /// htmx-aware responses and request values.
-namespace hyper
+namespace redtag
 
 /// Whether htmx asked for a fragment. A boosted link or a history restore needs the whole page.
 pub fn wants_fragment(req: http.Request) -> bool {

@@ -13,14 +13,14 @@ fn posts() -> Vec<Post> {
     ]
 }
 
-fn layout(title: str, body: hyper.Html) -> hyper.Html {
-    // The look is this app's choice: Hyperblood itself has no CSS framework.
-    let head: Vec<hyper.Html> = [
-        hyper.cdn.htmx(),
-        hyper.html"<link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/basecoat-css@1.5.2/dist/basecoat.cdn.min.css'>",
-        hyper.html"<script src='https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5'></script>",
+fn layout(title: str, body: redtag.Html) -> redtag.Html {
+    // The look is this app's choice: Redtag itself has no CSS framework.
+    let head: Vec<redtag.Html> = [
+        redtag.cdn.htmx(),
+        redtag.html"<link rel='stylesheet' href='https://cdn.jsdelivr.net/npm/basecoat-css@1.5.2/dist/basecoat.cdn.min.css'>",
+        redtag.html"<script src='https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.5'></script>",
     ]
-    hyper.document(title, head, hyper.html"""
+    redtag.document(title, head, redtag.html"""
         <main class="mx-auto max-w-2xl p-8">
         <p><a href="/">Home</a></p>
         $body
@@ -29,17 +29,17 @@ fn layout(title: str, body: hyper.Html) -> hyper.Html {
 }
 
 /// The part of the page htmx swaps.
-fn post_list(q: str) -> hyper.Html {
+fn post_list(q: str) -> redtag.Html {
     let needle = std.text.lower(q)
     let items = posts()
         .filter { p => std.text.lower(p.title).contains(needle) }
-        .map { p => hyper.html"<li><a href='${PostAt { slug: p.slug.clone() }.url()}'>${p.title}</a></li>" }
-    hyper.html"<ul id='post-list'>$items</ul>"
+        .map { p => redtag.html"<li><a href='${PostAt { slug: p.slug.clone() }.url()}'>${p.title}</a></li>" }
+    redtag.html"<ul id='post-list'>$items</ul>"
 }
 
-fn home() -> hyper.Html {
-    hyper.html"""
-        <h1 class="text-3xl">Hyperblood</h1>
+fn home() -> redtag.Html {
+    redtag.html"""
+        <h1 class="text-3xl">Redtag</h1>
         <input class="input" type="search" name="q" placeholder="Search posts" aria-label="Search posts"
           hx-get="/search" hx-target="#post-list" hx-swap="outerHTML"
           hx-trigger="input changed delay:300ms, search">
@@ -48,41 +48,41 @@ fn home() -> hyper.Html {
 }
 
 /// One struct is the post's address: its path, its typed value and the links to it.
-@derive(hyper.Path)
-@hyper.Path(at: "/blog/{slug}")
+@derive(redtag.Path)
+@redtag.Path(at: "/blog/{slug}")
 struct PostAt { slug: str }
 
 fn index(req: http.Request) -> http.Response {
-    hyper.respond(req, home(), { b => layout("Hyperblood", b) })
+    redtag.respond(req, home(), { b => layout("Redtag", b) })
 }
 
 fn search(req: http.Request) -> http.Response {
-    hyper.respond(req, post_list(hyper.query(req, "q")), { b => layout("Search", b) })
+    redtag.respond(req, post_list(redtag.query(req, "q")), { b => layout("Search", b) })
 }
 
 /// `.None` shows the 404 page.
 fn show_post(req: http.Request, at: PostAt) -> Option<http.Response> needs { std.sys.Fs } {
     let .Some(post) = posts().find({ p => p.slug == at.slug }) else { return .None }
     let src = std.sys.Fs.read_text("content/${post.slug}.md") ?? ""
-    let body = hyper.raw(md.to_html(src))
-    .Some(hyper.respond(req, hyper.html"<article>$body</article>", { b => layout(post.title, b) }))
+    let body = redtag.raw(md.to_html(src))
+    .Some(redtag.respond(req, redtag.html"<article>$body</article>", { b => layout(post.title, b) }))
 }
 
-pub layer Site: hyper.Pages needs { std.sys.Fs } {
-    fn routes(mut r: hyper.Routes) {
+pub layer Site: redtag.Pages needs { std.sys.Fs } {
+    fn routes(mut r: redtag.Routes) {
         r.get("/", index)
         r.get("/search", search)
         r.at(show_post)
     }
 
     fn missing(req: http.Request, status: u16) -> http.Response {
-        hyper.respond(req, hyper.html"<h1>Not found</h1>", { b => layout("Not found", b) }, status)
+        redtag.respond(req, redtag.html"<h1>Not found</h1>", { b => layout("Not found", b) }, status)
     }
 }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
-    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Live, Site } {
-        if hyper.dev.run("site.main", ["../../src"]) { return }
-        hyper.serve(8099)?
+    provide { std.sys.Host, std.tasks.PoolTasks, redtag.Live, Site } {
+        if redtag.dev.run("site.main", ["../../src"]) { return }
+        redtag.serve(8099)?
     }
 }

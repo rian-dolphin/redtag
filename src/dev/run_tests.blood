@@ -1,4 +1,4 @@
-namespace hyper.dev
+namespace redtag.dev
 
 test "a scan tells source from assets and ignores the rest" {
     provide { std.sys.MemFs } {

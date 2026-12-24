@@ -1,6 +1,6 @@
 /// The server. A reactor thread matches paths, moves bytes and holds every open browser; pages run on
 /// workers, so a slow one holds up nobody else until every worker is busy.
-namespace hyper
+namespace redtag
 
 /// The most a browser may fall behind before it is cut off. It reconnects and catches up.
 priv const MAX_BEHIND: u64 = 1_048_576
@@ -13,10 +13,10 @@ priv const HEARTBEAT_MS: u64 = 15_000
 priv layer Front(run: str): http.Exchange needs { Pages, Channels } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_routes(mut b)?
-        if run != "" { hyper.dev.add_routes(mut b)? }
+        if run != "" { redtag.dev.add_routes(mut b)? }
     }
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
-        if hyper.dev.answer(meta.route_id, run) is .Some(res) { return .Reply(res) }
+        if redtag.dev.answer(meta.route_id, run) is .Some(res) { return .Reply(res) }
         let answer = http.unmatched_response(req) ?? http.Response.status(404)
         .Reply(unmatched_page(req, answer))
     }
@@ -33,7 +33,7 @@ priv layer Work(run: str): http.WorkerHandler needs { Pages, Channels } {
         let r = run_page(meta.route_id, req)
         let .Some(follow) = r.follow else {
             let res = r.out ?? missing_page(req, r.status)
-            return .Reply(hyper.dev.with_script(move res, run))
+            return .Reply(redtag.dev.with_script(move res, run))
         }
         Channels.expect(meta.conn_id, follow, req.header("Last-Event-ID") ?? "")
         // Nginx buffers responses unless told not to.
@@ -43,8 +43,8 @@ priv layer Work(run: str): http.WorkerHandler needs { Pages, Channels } {
     }
 }
 
-/// What an app needs beside its pages: `provide { std.sys.Host, std.tasks.PoolTasks, hyper.Live, Site }`.
-pub bundle Live = { hyper.Channels.Live, hyper.Background.Live }
+/// What an app needs beside its pages: `provide { std.sys.Host, std.tasks.PoolTasks, redtag.Live, Site }`.
+pub bundle Live = { redtag.Channels.Live, redtag.Background.Live }
 
 /// How much may happen at once, and who may connect.
 @derive(Copy)
@@ -57,7 +57,7 @@ pub struct ServeOptions {
     pub jobs: u64 = 32
     /// Browsers connected at once, most of them usually just following a channel.
     pub connections: u64 = 10_000
-    /// Whether a small parent process starts the app again when it crashes (see `hyper.supervise`).
+    /// Whether a small parent process starts the app again when it crashes (see `redtag.supervise`).
     pub restart: bool = true
     /// How long running jobs get to finish once the process is told to stop, after up to 2 seconds for
     /// open requests. Docker kills a container 10 seconds after asking, so raise its limit with this one.
@@ -67,7 +67,7 @@ pub struct ServeOptions {
 /// Serves your `Pages` until the process is told to stop (Ctrl-C, or SIGTERM from a host). It then
 /// takes no new work, gives running jobs `finish_ms` to end, and exits.
 ///
-///     provide { std.sys.Host, std.tasks.PoolTasks, hyper.Live, Site } { hyper.serve(8099)? }
+///     provide { std.sys.Host, std.tasks.PoolTasks, redtag.Live, Site } { redtag.serve(8099)? }
 pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
     needs { Pages, Channels, Background, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
@@ -79,7 +79,7 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
     let _ = b.compile()?
     let problem = job_problem()
     if problem != "" { fail http.RouteConflict.InvalidPattern { index: 0, path: "jobs", reason: problem } }
-    let run = hyper.dev.run_id()
+    let run = redtag.dev.run_id()
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: options.workers })?
     defer pool.release()
     let signals = std.sys.Signals.open([.Int, .Term])?
@@ -96,7 +96,7 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
             let jobs = fork { job_workers(options.jobs) }
             let parent = fork { follow_parent(id, done) }
             tell_parent()
-            std.sys.Stdio.eprintln("hyper: serving http://localhost:$port")
+            std.sys.Stdio.eprintln("redtag: serving http://localhost:$port")
             let ended: Option<()> = provide { http.WorkerLane.FromPool(pool), Front(run), http.Ticker.None, http.PipeLane.None } { try server.run_on_signals(signals) }
             pool.close()
             Background.close()
@@ -116,7 +116,7 @@ priv fn finish_jobs(limit_ms: u64) needs { Background, std.sys.Clock, std.sys.Pr
     let waited: u64 = 0
     while Background.busy() > 0 {
         if waited >= limit_ms {
-            std.sys.Stdio.eprintln("hyper: stopped with ${Background.busy()} jobs unfinished")
+            std.sys.Stdio.eprintln("redtag: stopped with ${Background.busy()} jobs unfinished")
             std.sys.Process.exit(0)
         }
         std.time.sleep(std.time.millis(20))

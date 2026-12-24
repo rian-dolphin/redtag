@@ -1,5 +1,5 @@
 /// Reading typed values out of a URL or a form, and writing them back into links.
-namespace hyper
+namespace redtag
 
 /// A value that was missing or didn't parse. `in_path` tells a wrong address (404) from a bad query (400).
 @derive(Eq, Show)

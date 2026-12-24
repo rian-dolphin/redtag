@@ -1,4 +1,4 @@
-namespace hyper
+namespace redtag
 
 /// Answers every route through the helpers under test.
 layer Probe: http.App {
@@ -11,9 +11,9 @@ layer Probe: http.App {
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return answer }
         match req.route_id {
-            0 => hyper.respond(req, hyper.html"<p>part</p>", { b => hyper.html"<main>$b</main>" }, 201)
-            1 => hyper.reply(hyper.t(hyper.query(req, "q")))
-            _ => hyper.reply(hyper.t(hyper.form_value(req, "name")))
+            0 => redtag.respond(req, redtag.html"<p>part</p>", { b => redtag.html"<main>$b</main>" }, 201)
+            1 => redtag.reply(redtag.t(redtag.query(req, "q")))
+            _ => redtag.reply(redtag.t(redtag.form_value(req, "name")))
         }
     }
 }

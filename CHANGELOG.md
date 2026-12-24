@@ -6,15 +6,16 @@ Each release lists the Blood version it was tested with. Before 1.0, any release
 
 Blood 0.0.22.
 
-- `hyper.serve` starts the app again when it crashes. `ServeOptions.restart` turns that off, and `hyper.supervise` does it earlier in `main`.
-- Added routing: `hyper.Pages`, `hyper.Routes` with mounts and guards, and typed addresses with `hyper.Path`.
-- Added `hyper.serve`, which runs pages on worker threads.
-- Added live updates: `Routes.live`, `hyper.follow` and `hyper.publish`. Channels remember recent events, so browsers catch up after a reload or a dropped connection.
-- Added background jobs: `hyper.start`, `hyper.start_once` and `hyper.running`.
-- `hyper.serve` finishes open requests and running jobs when it is told to stop.
-- Added `hyper.Form`, `hyper.redirect` and `hyper.path_value`.
-- Added live reload: `hyper.dev.run`, started with `blood run -- dev`. The package now also needs the `.Env` and `.Stdio` capabilities.
-- Removed `hyper.cdn.tailwind` and `hyper.cdn.basecoat`: Hyperblood doesn't favour a CSS framework. Put the tags in your page's `head` instead.
+- Hyperblood is now Redtag, because another Blood framework is called hyper-blood. The package and prefix `hyper` are now `redtag`, blocked values show as `redtag-blocked`, and the repository moved to `rian-dolphin/redtag`.
+- `redtag.serve` starts the app again when it crashes. `ServeOptions.restart` turns that off, and `redtag.supervise` does it earlier in `main`.
+- Added routing: `redtag.Pages`, `redtag.Routes` with mounts and guards, and typed addresses with `redtag.Path`.
+- Added `redtag.serve`, which runs pages on worker threads.
+- Added live updates: `Routes.live`, `redtag.follow` and `redtag.publish`. Channels remember recent events, so browsers catch up after a reload or a dropped connection.
+- Added background jobs: `redtag.start`, `redtag.start_once` and `redtag.running`.
+- `redtag.serve` finishes open requests and running jobs when it is told to stop.
+- Added `redtag.Form`, `redtag.redirect` and `redtag.path_value`.
+- Added live reload: `redtag.dev.run`, started with `blood run -- dev`. The package now also needs the `.Env` and `.Stdio` capabilities.
+- Removed `redtag.cdn.tailwind` and `redtag.cdn.basecoat`: Redtag doesn't favour a CSS framework. Put the tags in your page's `head` instead.
 
 ## 0.1.1 (2026-12-23)
 

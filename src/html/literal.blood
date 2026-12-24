@@ -1,13 +1,13 @@
-/// `hyper.html"..."`: an HTML literal whose holes are escaped for the place they sit in.
+/// `redtag.html"..."`: an HTML literal whose holes are escaped for the place they sit in.
 ///
 /// The builder follows the literal text as it is written, so it knows whether a hole is page
 /// text, a quoted attribute, a URL, or somewhere no value can be made safe.
-namespace hyper
+namespace redtag
 
 /// What a refused hole writes, so the mistake is visible in the page source.
-pub const BLOCKED: str = "hyper-blocked"
+pub const BLOCKED: str = "redtag-blocked"
 
-/// Markup that is safe to send: made by `hyper.html"..."`, an element function or `hyper.raw`.
+/// Markup that is safe to send: made by `redtag.html"..."`, an element function or `redtag.raw`.
 pub struct Html { priv text: str }
 
 /// `h`'s markup, borrowed.
@@ -32,7 +32,7 @@ pub fn t(s: str) -> Html {
 /// Nothing at all, for the empty side of an `if`.
 pub fn none() -> Html { raw("") }
 
-/// A valueless attribute such as `selected`, written only when `on`: `<option ${hyper.flag("selected", yes)}>`.
+/// A valueless attribute such as `selected`, written only when `on`: `<option ${redtag.flag("selected", yes)}>`.
 pub struct Flag {
     priv name: str
     priv on: bool
@@ -54,7 +54,7 @@ priv enum Place {
     Comment
 }
 
-/// The builder behind `hyper.html"..."`.
+/// The builder behind `redtag.html"..."`.
 pub struct Builder {
     priv buf: http.HtmlBuf
     priv place: Place
@@ -71,7 +71,7 @@ pub trait Part {
 }
 
 @interpolator
-pub fn hyper.html.begin(holes: u64, static_bytes: u64) -> Builder {
+pub fn redtag.html.begin(holes: u64, static_bytes: u64) -> Builder {
     new_builder(static_bytes + holes * 32)
 }
 

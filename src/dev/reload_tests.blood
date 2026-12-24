@@ -1,16 +1,16 @@
-namespace hyper.dev
+namespace redtag.dev
 
 fn text_of(res: http.Response) -> str { std.bytes.to_str(res.body.as_bytes()) ?? "" }
 
 test "under the runner a full page gets the script, and nothing else does" {
-    let page = with_script(hyper.reply(hyper.document("T", [], hyper.t("hi"))), "7-1")
-    assert text_of(page).ends_with("<script src=\"/_hyper/live.js?run=7-1\"></script>")
-    assert text_of(with_script(hyper.reply(hyper.html"<p>hi</p>"), "7-1")) == "<p>hi</p>"
+    let page = with_script(redtag.reply(redtag.document("T", [], redtag.t("hi"))), "7-1")
+    assert text_of(page).ends_with("<script src=\"/_redtag/live.js?run=7-1\"></script>")
+    assert text_of(with_script(redtag.reply(redtag.html"<p>hi</p>"), "7-1")) == "<p>hi</p>"
     assert text_of(with_script(http.Response.text(200, "<!doctype html>"), "7-1")) == "<!doctype html>"
 }
 
 test "without the runner a page is untouched" {
-    assert !text_of(with_script(hyper.reply(hyper.document("T", [], hyper.t("hi"))), "")).contains("_hyper")
+    assert !text_of(with_script(redtag.reply(redtag.document("T", [], redtag.t("hi"))), "")).contains("_redtag")
 }
 
 test "live reload answers its own two addresses" {

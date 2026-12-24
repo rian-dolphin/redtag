@@ -1,8 +1,8 @@
-namespace hyper
+namespace redtag
 
 test "a document escapes its title and keeps its head and body" {
-    let head: Vec<Html> = [hyper.raw("<meta name=\"a\">")]
-    let page = hyper.document("A & <b>", head, hyper.html"<p>Hi</p>", "en-IE")
+    let head: Vec<Html> = [redtag.raw("<meta name=\"a\">")]
+    let page = redtag.document("A & <b>", head, redtag.html"<p>Hi</p>", "en-IE")
     let text = page.as_str()
     assert text.starts_with("<!doctype html>")
     assert text.contains("<html lang=\"en-IE\">")

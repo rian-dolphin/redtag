@@ -1,6 +1,6 @@
-namespace hyper
+namespace redtag
 
-@derive(hyper.Form)
+@derive(redtag.Form)
 struct NewPost { title: str, year: Option<u64>, copies: u64, draft: bool }
 
 fn sent(body: str) -> FormData { FormData { pairs: http.Form.parse(body) } }

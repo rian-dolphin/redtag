@@ -1,9 +1,9 @@
 /// Whole HTML documents.
-namespace hyper
+namespace redtag
 
 /// A complete HTML document around `body`.
 pub fn document(title: str, head: Vec<Html>, body: Html, lang: str = "en") -> Html {
-    hyper.html"""
+    redtag.html"""
         <!doctype html>
         <html lang="$lang">
         <head>

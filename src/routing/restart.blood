@@ -1,13 +1,13 @@
 /// Starting the app again when it crashes. A Blood trap, such as an index past the end of a list, ends
-/// the whole process. So `hyper.serve` runs your app as a child of a small parent process, which does
+/// the whole process. So `redtag.serve` runs your app as a child of a small parent process, which does
 /// nothing but watch it and start a fresh copy.
 ///
 /// A crash still drops every open request, live connection and running job. The request that caused it
 /// is never sent again.
-namespace hyper
+namespace redtag
 
 /// Holds the parent's process id in the child. Its presence is what makes a process the child.
-pub const PARENT_VAR: str = "HYPER_PARENT"
+pub const PARENT_VAR: str = "REDTAG_PARENT"
 
 /// How often the parent looks for signals, and the child for its parent.
 priv const LOOK_MS: u64 = 100
@@ -53,17 +53,17 @@ priv fn Watch.after(mut w: Watch, exit: std.sys.Exit, served: bool, lived_ms: u6
 /// Runs the app as a child process and starts it again whenever it crashes. `true` once it has ended
 /// for good, when `main` should return; `false` in the child, which should carry on and serve.
 ///
-/// `hyper.serve` calls this for you. The code before that call, and the layers around it, then run in
+/// `redtag.serve` calls this for you. The code before that call, and the layers around it, then run in
 /// both processes. If something there must only happen once, or can only be opened once, call this first:
 ///
-///     provide { std.sys.Host } { if hyper.supervise() { return } }
+///     provide { std.sys.Host } { if redtag.supervise() { return } }
 pub fn supervise() -> bool
     needs { std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Clock, std.sys.Stdio }
 {
-    if std.sys.Env.var(PARENT_VAR) is .Some(_) || hyper.dev.run_id() != "" { return false }
+    if std.sys.Env.var(PARENT_VAR) is .Some(_) || redtag.dev.run_id() != "" { return false }
     let code = watch_app() catch {
         std.sys.IoError { path, kind } => {
-            std.sys.Stdio.eprintln("hyper: couldn't start the app: $path: $kind")
+            std.sys.Stdio.eprintln("redtag: couldn't start the app: $path: $kind")
             1
         }
     }
@@ -101,7 +101,7 @@ priv fn watch_app() -> u8
         match watch.after(exit, served, lived_ms) {
             .Stop(code) => return code
             .Again(wait) => {
-                std.sys.Stdio.eprintln("hyper: the app crashed ($exit) after ${lived_ms / 1000} seconds; starting it again")
+                std.sys.Stdio.eprintln("redtag: the app crashed ($exit) after ${lived_ms / 1000} seconds; starting it again")
                 if wait_or_stop(signals, wait) { return 0 }
             }
         }
@@ -130,14 +130,14 @@ priv fn start_child(program: str) -> std.sys.IoChild needs { std.sys.Process, st
         cmd.args.push(arg)
         i += 1
     }
-    cmd.env = .Some(hyper.internal.env_with(PARENT_VAR, "${std.sys.Process.pid()}"))
+    cmd.env = .Some(redtag.internal.env_with(PARENT_VAR, "${std.sys.Process.pid()}"))
     std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true,
     })?
 }
 
 /// This process's environment with `name` set to `value`, for a child.
-pub fn hyper.internal.env_with(name: str, value: str) -> Vec<str> needs { std.sys.Env } {
+pub fn redtag.internal.env_with(name: str, value: str) -> Vec<str> needs { std.sys.Env } {
     let vars: Vec<str> = ["$name=$value"]
     for e in std.sys.Env.vars_bytes() {
         let key = std.bytes.to_str(e.key) ?? ""

@@ -1,59 +1,59 @@
-namespace hyper
+namespace redtag
 
 test "page text is escaped, fragments are not escaped twice" {
     let name = "<b>Ada & co</b>"
-    let inner = hyper.html"<i>$name</i>"
-    assert hyper.html"<p>$inner</p>".as_str() == "<p><i>&lt;b&gt;Ada &amp; co&lt;/b&gt;</i></p>"
+    let inner = redtag.html"<i>$name</i>"
+    assert redtag.html"<p>$inner</p>".as_str() == "<p><i>&lt;b&gt;Ada &amp; co&lt;/b&gt;</i></p>"
 }
 
 test "a quoted attribute cannot be left" {
     let v = "x\" onclick=\"alert(1)"
-    assert hyper.html"<p title='$v'>ok</p>".as_str() == "<p title='x&quot; onclick=&quot;alert(1)'>ok</p>"
+    assert redtag.html"<p title='$v'>ok</p>".as_str() == "<p title='x&quot; onclick=&quot;alert(1)'>ok</p>"
 }
 
 test "script URLs are blocked, ordinary ones are kept" {
     let bad = "javascript:alert(1)"
     let good = "https://example.com/?a=1&b=2"
     let slug = "a:b"
-    assert hyper.html"<a href='$bad'>x</a>".as_str() == "<a href='hyper-blocked'>x</a>"
-    assert hyper.html"<a href='$good'>x</a>".as_str() == "<a href='https://example.com/?a=1&amp;b=2'>x</a>"
-    assert hyper.html"<a href='/blog/$slug'>x</a>".as_str() == "<a href='/blog/a:b'>x</a>"
+    assert redtag.html"<a href='$bad'>x</a>".as_str() == "<a href='redtag-blocked'>x</a>"
+    assert redtag.html"<a href='$good'>x</a>".as_str() == "<a href='https://example.com/?a=1&amp;b=2'>x</a>"
+    assert redtag.html"<a href='/blog/$slug'>x</a>".as_str() == "<a href='/blog/a:b'>x</a>"
 }
 
 test "a script URL split over two holes is blocked" {
     let one = "java"
     let two = "script:alert(1)"
-    assert hyper.html"<a href='$one$two'>x</a>".as_str() == "<a href='javahyper-blocked'>x</a>"
+    assert redtag.html"<a href='$one$two'>x</a>".as_str() == "<a href='javaredtag-blocked'>x</a>"
 }
 
 test "places no text is safe in are blocked" {
     let v = "alert(1)"
-    assert hyper.html"<p onclick='$v'>".as_str() == "<p onclick='hyper-blocked'>"
-    assert hyper.html"<p title=$v>".as_str() == "<p title=hyper-blocked>"
-    assert hyper.html"<p $v>".as_str() == "<p hyper-blocked>"
-    assert hyper.html"<script>$v</script>$v".as_str() == "<script>hyper-blocked</script>alert(1)"
-    assert hyper.html"<!-- $v -->$v".as_str() == "<!-- hyper-blocked -->alert(1)"
+    assert redtag.html"<p onclick='$v'>".as_str() == "<p onclick='redtag-blocked'>"
+    assert redtag.html"<p title=$v>".as_str() == "<p title=redtag-blocked>"
+    assert redtag.html"<p $v>".as_str() == "<p redtag-blocked>"
+    assert redtag.html"<script>$v</script>$v".as_str() == "<script>redtag-blocked</script>alert(1)"
+    assert redtag.html"<!-- $v -->$v".as_str() == "<!-- redtag-blocked -->alert(1)"
 }
 
 test "markup is blocked inside an attribute" {
-    assert hyper.html"<p title='${hyper.raw("'><b>")}'>".as_str() == "<p title='hyper-blocked'>"
+    assert redtag.html"<p title='${redtag.raw("'><b>")}'>".as_str() == "<p title='redtag-blocked'>"
 }
 
 test "trusted code goes in style and script only" {
-    assert hyper.html"<style>${hyper.code("a > b{}")}</style>".as_str() == "<style>a > b{}</style>"
-    assert hyper.html"<p>${hyper.code("a > b{}")}</p>".as_str() == "<p>hyper-blocked</p>"
+    assert redtag.html"<style>${redtag.code("a > b{}")}</style>".as_str() == "<style>a > b{}</style>"
+    assert redtag.html"<p>${redtag.code("a > b{}")}</p>".as_str() == "<p>redtag-blocked</p>"
 }
 
 test "lists, options, numbers and flags" {
-    let items: Vec<Html> = [hyper.li([hyper.t("a")]), hyper.li([hyper.t("b")])]
+    let items: Vec<Html> = [redtag.li([redtag.t("a")]), redtag.li([redtag.t("b")])]
     let n: u64 = 7
     let gone: Option<Html> = .None
-    assert hyper.html"<ul>$items</ul>$n$gone".as_str() == "<ul><li>a</li><li>b</li></ul>7"
-    assert hyper.html"<option ${hyper.flag("selected", true)}>".as_str() == "<option selected>"
-    assert hyper.html"<option ${hyper.flag("selected", false)}>".as_str() == "<option >"
+    assert redtag.html"<ul>$items</ul>$n$gone".as_str() == "<ul><li>a</li><li>b</li></ul>7"
+    assert redtag.html"<option ${redtag.flag("selected", true)}>".as_str() == "<option selected>"
+    assert redtag.html"<option ${redtag.flag("selected", false)}>".as_str() == "<option >"
 }
 
 test "non-ASCII text survives" {
     let s = "héllo → 世界"
-    assert hyper.html"<p title='$s'>→ $s</p>".as_str() == "<p title='héllo → 世界'>→ héllo → 世界</p>"
+    assert redtag.html"<p title='$s'>→ $s</p>".as_str() == "<p title='héllo → 世界'>→ héllo → 世界</p>"
 }

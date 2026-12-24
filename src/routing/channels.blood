@@ -2,14 +2,14 @@
 ///
 ///     r.live("/chat/{id}/updates", chat_updates)
 ///
-///     fn chat_updates(id: u64) -> hyper.Follow { hyper.follow("chat-$id") }
+///     fn chat_updates(id: u64) -> redtag.Follow { redtag.follow("chat-$id") }
 ///
-///     hyper.publish("chat-42", hyper.html"<p>Hi</p>")
+///     redtag.publish("chat-42", redtag.html"<p>Hi</p>")
 ///
 /// An open browser is a few hundred bytes on the server's event loop, not a thread. Each channel
 /// remembers its latest events, so a browser that drops out carries on where it left off. That
 /// memory goes with the process: save anything that matters before you publish it.
-namespace hyper
+namespace redtag
 
 /// The most one channel remembers.
 priv const KEEP_EVENTS: u64 = 2_000
@@ -50,7 +50,7 @@ pub fn publish(channel: str, html: Html, event: str = "message") -> u64 needs { 
 /// Forgets what `channel` remembers. Its followers stay.
 pub fn forget(channel: str) needs { Channels } { Channels.forget(channel) }
 
-/// Carries events to browsers. Provide `hyper.Channels.Live`.
+/// Carries events to browsers. Provide `redtag.Channels.Live`.
 pub shareable service Channels {
     fn publish(channel: str, event: str, text: str) -> u64 from {}
     fn forget(channel: str)
@@ -314,9 +314,9 @@ priv fn test_going_out(mut b: Board) -> str {
 
 test "an event reaches a channel's followers and nobody else" {
     let b = test_board()
-    let _ = test_join(mut b, 1, hyper.follow("a"))
-    let _ = test_join(mut b, 2, hyper.follow("a"))
-    let _ = test_join(mut b, 3, hyper.follow("b"))
+    let _ = test_join(mut b, 1, redtag.follow("a"))
+    let _ = test_join(mut b, 2, redtag.follow("a"))
+    let _ = test_join(mut b, 3, redtag.follow("b"))
     assert b.publish("a", "message", "hi", 0) == 2
     assert test_going_out(mut b) == "1:message:hi 2:message:hi"
     b.leave(test_conn(1), 0)
@@ -327,8 +327,8 @@ test "a new follower hears only what is new, unless it asks for the start" {
     let b = test_board()
     let _ = b.publish("a", "token", "one", 0)
     let _ = b.publish("a", "token", "two", 0)
-    assert test_join(mut b, 1, hyper.follow("a")) == ""
-    assert test_join(mut b, 2, hyper.follow("a").from_start()) == "2:token:one 2:token:two"
+    assert test_join(mut b, 1, redtag.follow("a")) == ""
+    assert test_join(mut b, 2, redtag.follow("a").from_start()) == "2:token:one 2:token:two"
     let _ = b.publish("a", "token", "three", 0)
     assert test_going_out(mut b) == "1:token:three 2:token:three"
 }
@@ -336,26 +336,26 @@ test "a new follower hears only what is new, unless it asks for the start" {
 test "a browser that drops out carries on after the last event it saw" {
     let b = test_board()
     for t in ["one", "two", "three"] { let _ = b.publish("a", "token", t, 0) }
-    assert test_join(mut b, 1, hyper.follow("a"), "9-1") == "1:token:two 1:token:three"
-    assert test_join(mut b, 2, hyper.follow("a").from_start(), "9-3") == ""
+    assert test_join(mut b, 1, redtag.follow("a"), "9-1") == "1:token:two 1:token:three"
+    assert test_join(mut b, 2, redtag.follow("a").from_start(), "9-3") == ""
 }
 
 test "a gap is announced: after a restart, a made-up id, or too long away" {
     let b = test_board()
     let _ = b.publish("a", "token", "one", 0)
-    assert test_join(mut b, 1, hyper.follow("a"), "8-1") == "1:missed:"
-    assert test_join(mut b, 2, hyper.follow("a"), "9-50") == "2:missed:" && test_join(mut b, 3, hyper.follow("a"), "junk") == "3:missed:"
+    assert test_join(mut b, 1, redtag.follow("a"), "8-1") == "1:missed:"
+    assert test_join(mut b, 2, redtag.follow("a"), "9-50") == "2:missed:" && test_join(mut b, 3, redtag.follow("a"), "junk") == "3:missed:"
     for _ in 0..3000 { let _ = b.publish("a", "token", "x", 0) }
-    assert test_join(mut b, 4, hyper.follow("a"), "9-1").starts_with("4:missed: 4:token:x")
+    assert test_join(mut b, 4, redtag.follow("a"), "9-1").starts_with("4:missed: 4:token:x")
 }
 
 test "a missed notice moves the browser on, so the gap is announced once" {
     let b = test_board()
     let _ = b.publish("a", "token", "one", 0)
-    let _ = b.wants.put(test_conn(1).raw(), Want { follow: hyper.follow("a"), last_id: "8-7" })
+    let _ = b.wants.put(test_conn(1).raw(), Want { follow: redtag.follow("a"), last_id: "8-7" })
     b.join(test_conn(1), 0)
     let id = b.outgoing[0].frame.id.clone()
-    assert test_join(mut b, 2, hyper.follow("a"), id) == ""
+    assert test_join(mut b, 2, redtag.follow("a"), id) == ""
 }
 
 test "a channel's memory is limited by count and by size" {
@@ -372,18 +372,18 @@ test "a channel's memory is limited by count and by size" {
 test "quiet channels are forgotten, but never one with followers" {
     let b = test_board()
     let _ = b.publish("old", "m", "x", 0)
-    let _ = test_join(mut b, 1, hyper.follow("watched"))
+    let _ = test_join(mut b, 1, redtag.follow("watched"))
     let _ = b.publish("new", "m", "x", KEEP_NS + 1)
     assert !b.channels.contains_str("old") && b.channels.contains_str("watched") && b.channels.contains_str("new")
 }
 
 test "forgetting a channel keeps its followers and its numbering" {
     let b = test_board()
-    let _ = test_join(mut b, 1, hyper.follow("a"))
+    let _ = test_join(mut b, 1, redtag.follow("a"))
     let _ = b.publish("a", "m", "one", 0)
     b.forget("a")
     b.outgoing.clear()
-    assert test_join(mut b, 2, hyper.follow("a").from_start()) == "2:missed:"
+    assert test_join(mut b, 2, redtag.follow("a").from_start()) == "2:missed:"
     assert b.publish("a", "m", "two", 0) == 2 && b.outgoing[0].frame.id == "9-2"
 }
 
@@ -394,14 +394,14 @@ test "a channel started again after being forgotten doesn't pass for the old one
     let _ = b.publish("other", "m", "x", KEEP_NS + 1)
     assert !b.channels.contains_str("a")
     for t in ["three", "four", "five"] { let _ = b.publish("a", "m", t, KEEP_NS + 1) }
-    assert test_join(mut b, 1, hyper.follow("a"), "9-2") == "1:missed: 1:m:three 1:m:four 1:m:five"
+    assert test_join(mut b, 1, redtag.follow("a"), "9-2") == "1:missed: 1:m:three 1:m:four 1:m:five"
 }
 
 test "a browser that hangs up before it joins leaves nothing behind" {
     let b = test_board()
     // The page answers after the browser has gone, so the server says goodbye twice.
     b.leave(test_conn(1), 0)
-    let _ = b.wants.put(test_conn(1).raw(), Want { follow: hyper.follow("a"), last_id: "junk" })
+    let _ = b.wants.put(test_conn(1).raw(), Want { follow: redtag.follow("a"), last_id: "junk" })
     b.leave(test_conn(1), 0)
     assert b.wants.is_empty() && b.joined.is_empty()
 }

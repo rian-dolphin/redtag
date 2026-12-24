@@ -1,16 +1,16 @@
 /// A page's address as a type: one struct gives its path, its typed values and links to it.
 ///
-///     @derive(hyper.Path)
-///     @hyper.Path(at: "/blog/{slug}")
+///     @derive(redtag.Path)
+///     @redtag.Path(at: "/blog/{slug}")
 ///     struct PostAt { slug: str, page: Option<u64> }
 ///
 /// Fields named in braces come from the path and the rest from the query string. `at` is always the
 /// whole path, even inside `Routes.mount`, so a link never depends on where the page is listed.
-namespace hyper
+namespace redtag
 
 pub struct PathAttrs { pub at: str = "" }
 
-@deriver(hyper.derive_path, attrs: PathAttrs, uses: [hyper.internal.take, hyper.internal.fill])
+@deriver(redtag.derive_path, attrs: PathAttrs, uses: [redtag.internal.take, redtag.internal.fill])
 pub trait Path {
     /// The path as the router reads it.
     fn pattern() -> str
@@ -20,7 +20,7 @@ pub trait Path {
 }
 
 /// The value called `name`, from the path when `pattern` has it and from the query when not.
-pub fn hyper.internal.take<T: Value>(req: http.Request, pattern: str, name: str) -> T from {} fails { BadValue } {
+pub fn redtag.internal.take<T: Value>(req: http.Request, pattern: str, name: str) -> T from {} fails { BadValue } {
     let at: u64 = 0
     for seg in pattern.split("/") {
         let found = seg == "*$name" || seg.contains("{$name}")
@@ -34,7 +34,7 @@ pub fn hyper.internal.take<T: Value>(req: http.Request, pattern: str, name: str)
 }
 
 /// Puts one value into the link being built.
-pub fn hyper.internal.fill<T: Value>(url: str, name: str, x: T) -> str {
+pub fn redtag.internal.fill<T: Value>(url: str, name: str, x: T) -> str {
     let .Some(v) = Value.show<T>(x) else { return url.clone() }
     let safe = ""
     std.url.encode_component(mut safe, v)
@@ -60,11 +60,11 @@ pub fn derive_path(s: std.meta.Schema) -> std.meta.DerivePlan {
 }
 
 priv fn build_path(s: std.meta.Schema) -> std.meta.DerivePlan fails { std.meta.Refused } {
-    let take = std.meta.declared_use(s, "hyper.internal.take")?
-    let fill = std.meta.declared_use(s, "hyper.internal.fill")?
+    let take = std.meta.declared_use(s, "redtag.internal.take")?
+    let fill = std.meta.declared_use(s, "redtag.internal.fill")?
     let path = std.meta.attr_str(std.meta.def_attrs(s, s.target), "at", "")?
     if !path.starts_with("/") {
-        fail std.meta.Refused { field: "", reason: "give the address: @hyper.Path(at: \"/...\")" }
+        fail std.meta.Refused { field: "", reason: "give the address: @redtag.Path(at: \"/...\")" }
     }
     let fields = std.meta.Schema.fields(s)
     for seg in path.split("/") {

@@ -1,7 +1,7 @@
 /// The htmx script tag. CSS and UI frameworks are left to the app: add their tags to `head`.
-namespace hyper
+namespace redtag
 
 /// The htmx script tag, pinned.
-pub fn hyper.cdn.htmx() -> Html {
+pub fn redtag.cdn.htmx() -> Html {
     raw("<script src=\"https://cdn.jsdelivr.net/npm/htmx.org@2.0.11/dist/htmx.min.js\"></script>")
 }

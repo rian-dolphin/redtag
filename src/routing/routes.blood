@@ -1,7 +1,7 @@
 /// The list of an app's pages. One function names every path beside the page that answers it:
 ///
-///     layer Site: hyper.Pages needs { Db } {
-///         fn routes(mut r: hyper.Routes) {
+///     layer Site: redtag.Pages needs { Db } {
+///         fn routes(mut r: redtag.Routes) {
 ///             r.get("/", home)
 ///             r.get("/about/{who}", about)
 ///             r.at(show_post)
@@ -12,12 +12,12 @@
 /// The function runs once at startup to collect the paths, and again for each request to run the one
 /// page that matched, which is how a page can use services. Blood's router does the matching, so the
 /// order of the list doesn't matter. Don't make the list depend on anything that changes.
-namespace hyper
+namespace redtag
 
 /// An app's pages. It runs on several threads at once, so the services it needs must be `shareable`.
 pub shareable service Pages {
     fn routes(mut r: Routes)
-    /// The app's background jobs (see `hyper.start`).
+    /// The app's background jobs (see `redtag.start`).
     fn jobs(mut _j: Jobs) {}
     /// The page for an address that has none (404), a method it doesn't take (405) or a bad query value (400).
     fn missing(_req: http.Request, status: u16) -> http.Response { http.Response.status(status) }
@@ -57,7 +57,7 @@ impl<A: Input> Input for (http.Request, A) {
 pub trait Reply { fn reply(move x: Self) -> Option<http.Response> }
 
 impl Reply for http.Response { fn reply(move x: http.Response) -> Option<http.Response> { .Some(x) } }
-impl Reply for Html { fn reply(move x: Html) -> Option<http.Response> { .Some(hyper.reply(move x)) } }
+impl Reply for Html { fn reply(move x: Html) -> Option<http.Response> { .Some(redtag.reply(move x)) } }
 impl<T: Reply> Reply for Option<T> {
     fn reply(move x: Option<T>) -> Option<http.Response> { match move x { .Some(v) => T.reply(move v), .None => .None } }
 }
@@ -124,7 +124,7 @@ pub fn Routes.put<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { 
 pub fn Routes.patch<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Patch, path, page) }
 pub fn Routes.delete<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Delete, path, page) }
 
-/// Lists a page whose address is a `hyper.Path` type, for any method.
+/// Lists a page whose address is a `redtag.Path` type, for any method.
 pub fn Routes.on_at<P: Path, R: Reply>(mut r: Routes, method: http.Method, page: (http.Request, P) -> R) {
     let path = P.pattern()
     let problem = if r.prefix != "" && !path.starts_with(r.prefix) {
@@ -144,7 +144,7 @@ pub fn Routes.put_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -
 pub fn Routes.patch_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Patch, page) }
 pub fn Routes.delete_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Delete, page) }
 
-/// Lists an address the browser keeps open to hear a channel (see `hyper.follow`). `page` says which
+/// Lists an address the browser keeps open to hear a channel (see `redtag.follow`). `page` says which
 /// channel, and it can return `.None` to show the 404 page instead.
 pub fn Routes.live<A: Input, L: Listen>(mut r: Routes, path: str, page: A -> L) {
     let full = r.under(path)
@@ -189,7 +189,7 @@ pub fn list_routes() -> Vec<Route> needs { Pages } {
 }
 
 /// The first thing wrong with the app's pages or jobs, or "". One line tests them all:
-/// `assert hyper.route_problem() == ""`.
+/// `assert redtag.route_problem() == ""`.
 pub fn route_problem() -> str needs { Pages } {
     let b = http.RouterBuilder.new()
     try {
@@ -233,7 +233,7 @@ priv fn unmatched_page(req: http.Request, answer: http.Response) -> http.Respons
 }
 
 /// Your pages as a plain `http.App`, to call from tests with `http.call(.Get, "/")`. It runs them on the
-/// calling thread, and a `Routes.live` page answers with an empty event stream; `hyper.serve` is the
+/// calling thread, and a `Routes.live` page answers with an empty event stream; `redtag.serve` is the
 /// real server.
 pub layer App: http.App needs { Pages } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }

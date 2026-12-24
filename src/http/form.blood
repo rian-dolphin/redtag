@@ -1,12 +1,12 @@
 /// Reading a submitted form into a struct, and showing it again when something is wrong.
 ///
-///     @derive(hyper.Form)
+///     @derive(redtag.Form)
 ///     struct NewPost { title: str, year: Option<u64> }
 ///
-///     let form = hyper.read_form(req)
+///     let form = redtag.read_form(req)
 ///     if form.value("title") == "" { form.fail("title", "Give it a title") }
 ///     let .Some(post) = form.into<NewPost>() else { return new_post_page(form) }
-namespace hyper
+namespace redtag
 
 /// What was submitted, with a message for each field that is wrong.
 pub struct FormData {
@@ -45,19 +45,19 @@ pub fn FormData.into<T: Form>(mut f: FormData) -> Option<T> {
     (try T.read(f)).ok()
 }
 
-@deriver(hyper.derive_form, uses: [hyper.internal.check_field, hyper.internal.field])
+@deriver(redtag.derive_form, uses: [redtag.internal.check_field, redtag.internal.field])
 pub trait Form {
     /// Marks every field that is missing or doesn't parse.
     fn check(mut f: FormData)
     fn read(f: FormData) -> Self from {} fails { BadValue }
 }
 
-pub fn hyper.internal.field<T: Value>(f: FormData, name: str) -> T from {} fails { BadValue } {
+pub fn redtag.internal.field<T: Value>(f: FormData, name: str) -> T from {} fails { BadValue } {
     Value.read<T>(http.Form.get_cloned(f.pairs, name), name)?
 }
 
-pub fn hyper.internal.check_field<T: Value>(mut f: FormData, name: str) {
-    if (try hyper.internal.field<T>(f, name)) is .Err(_) {
+pub fn redtag.internal.check_field<T: Value>(mut f: FormData, name: str) {
+    if (try redtag.internal.field<T>(f, name)) is .Err(_) {
         f.fail(name, if f.value(name) == "" { "Required" } else { "Not valid" })
     }
 }
@@ -65,8 +65,8 @@ pub fn hyper.internal.check_field<T: Value>(mut f: FormData, name: str) {
 @budget(max_steps: 2000000)
 pub fn derive_form(s: std.meta.Schema) -> std.meta.DerivePlan {
     try {
-        let check = std.meta.declared_use(s, "hyper.internal.check_field")?
-        let field = std.meta.declared_use(s, "hyper.internal.field")?
+        let check = std.meta.declared_use(s, "redtag.internal.check_field")?
+        let field = std.meta.declared_use(s, "redtag.internal.field")?
         let b = std.meta.builder(s)
         let form = std.meta.param(mut b, 0u32)
         let checks: Vec<std.meta.Expr> = []

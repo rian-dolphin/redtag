@@ -1,7 +1,7 @@
 /// The development runner: builds an app, runs it, and does both again when a file changes.
-namespace hyper.dev
+namespace redtag.dev
 
-const OUT_DIR: str = ".blood/hyper-dev"
+const OUT_DIR: str = ".blood/redtag-dev"
 const POLL_MS: i64 = 150
 
 /// What the watched files looked like: Blood source, which needs a build, and the rest.
@@ -15,7 +15,7 @@ struct Seen {
 /// Builds and runs `entry`, and does both again on every change, until Ctrl-C. Call it first in
 /// `main`, which should return when the answer is `true`:
 ///
-///     if hyper.dev.run("myapp.main") { return }
+///     if redtag.dev.run("myapp.main") { return }
 ///
 /// It watches the current folder and `folders`. A build that fails prints its errors and leaves
 /// the last working version running. Without `dev` it does nothing and answers `false`.
@@ -28,7 +28,7 @@ pub fn run(entry: str, folders: Vec<str> = []) -> bool
     try {
         watch_and_run(entry, roots)?
     } catch {
-        std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("hyper: $path: $kind")
+        std.sys.IoError { path, kind } => std.sys.Stdio.eprintln("redtag: $path: $kind")
     }
     true
 }
@@ -51,7 +51,7 @@ fn watch_and_run(entry: str, roots: Vec<str>)
             std.time.sleep(std.time.millis(POLL_MS))
             if !stopped && has_exited(mut child) {
                 stopped = true
-                std.sys.Stdio.eprintln("hyper: the app stopped; waiting for a change")
+                std.sys.Stdio.eprintln("redtag: the app stopped; waiting for a change")
             }
             if scan(roots) == seen { continue }
             let now = settle(roots)
@@ -63,10 +63,10 @@ fn watch_and_run(entry: str, roots: Vec<str>)
                 build_no += 1
                 break
             }
-            std.sys.Stdio.eprintln("hyper: build failed; the last working version is still running")
+            std.sys.Stdio.eprintln("redtag: build failed; the last working version is still running")
         }
         child.abort()
-        std.sys.Stdio.eprintln("hyper: reloading")
+        std.sys.Stdio.eprintln("redtag: reloading")
     }
 }
 
@@ -84,7 +84,7 @@ fn build(entry: str, out: str) -> bool needs { std.sys.Process, std.sys.Stdio } 
     cmd.stderr = .Inherit
     let done = std.sys.Process.run_status(cmd) catch {
         std.sys.IoError { kind, .. } => {
-            std.sys.Stdio.eprintln("hyper: couldn't run blood: $kind")
+            std.sys.Stdio.eprintln("redtag: couldn't run blood: $kind")
             return false
         }
     }
@@ -97,7 +97,7 @@ fn start(program: str, run: str) -> std.sys.IoChild
     fails { std.sys.IoError }
 {
     let cmd = std.sys.command(program)
-    cmd.env = .Some(hyper.internal.env_with(RUN_VAR, run))
+    cmd.env = .Some(redtag.internal.env_with(RUN_VAR, run))
     std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
     })?

@@ -1,6 +1,6 @@
 namespace restarts
 
-@derive(std.Json, hyper.Job)
+@derive(std.Json, redtag.Job)
 struct Boom { at: u64 }
 
 fn pick(at: u64) -> u64 {
@@ -8,19 +8,19 @@ fn pick(at: u64) -> u64 {
     v[at]
 }
 fn boom(job: Boom) { let _ = pick(job.at) }
-fn home(_req: http.Request) -> hyper.Html { hyper.t("ok") }
-fn item(at: u64) -> hyper.Html { hyper.t("${pick(at)}") }
-fn start(_req: http.Request) -> hyper.Html needs { hyper.Background } { hyper.t("${hyper.start(Boom { at: 9 })}") }
+fn home(_req: http.Request) -> redtag.Html { redtag.t("ok") }
+fn item(at: u64) -> redtag.Html { redtag.t("${pick(at)}") }
+fn start(_req: http.Request) -> redtag.Html needs { redtag.Background } { redtag.t("${redtag.start(Boom { at: 9 })}") }
 
-layer Site: hyper.Pages needs { hyper.Background } {
-    fn routes(mut r: hyper.Routes) {
+layer Site: redtag.Pages needs { redtag.Background } {
+    fn routes(mut r: redtag.Routes) {
         r.get("/", home)
         r.get("/item/{at}", item)
         r.post("/job", start)
     }
-    fn jobs(mut j: hyper.Jobs) { j.on(boom) }
+    fn jobs(mut j: redtag.Jobs) { j.on(boom) }
 }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
-    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Live, Site } { hyper.serve(8098)? }
+    provide { std.sys.Host, std.tasks.PoolTasks, redtag.Live, Site } { redtag.serve(8098)? }
 }

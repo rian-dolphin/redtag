@@ -1,6 +1,6 @@
-/// Element functions for building markup from code: `hyper.div([hyper.t("Hi")], cls: "card")`.
-/// They write through the same escaping rules as `hyper.html"..."`.
-namespace hyper
+/// Element functions for building markup from code: `redtag.div([redtag.t("Hi")], cls: "card")`.
+/// They write through the same escaping rules as `redtag.html"..."`.
+namespace redtag
 
 /// The attributes an element takes, by name. Empty ones are left out; anything else goes in `extra`.
 pub struct Attrs {

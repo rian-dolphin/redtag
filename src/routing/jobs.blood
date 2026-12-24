@@ -1,22 +1,22 @@
 /// Background jobs: work a page starts and doesn't wait for, such as writing an AI reply.
 ///
-///     @derive(std.Json, hyper.Job)
+///     @derive(std.Json, redtag.Job)
 ///     struct WriteReply { chat: u64, prompt: str }
 ///
-///     fn write_reply(job: WriteReply) needs { Ai, hyper.Channels } { .. }
+///     fn write_reply(job: WriteReply) needs { Ai, redtag.Channels } { .. }
 ///
 /// List it beside the pages, and start it from any page or other job:
 ///
-///     fn jobs(mut j: hyper.Jobs) { j.on(write_reply) }
+///     fn jobs(mut j: redtag.Jobs) { j.on(write_reply) }
 ///
-///     hyper.start_once("chat-42", WriteReply { chat: 42, prompt })
+///     redtag.start_once("chat-42", WriteReply { chat: 42, prompt })
 ///
 /// Jobs live in this process's memory. One that is waiting or running when the process ends is lost,
 /// so save what matters as it goes.
-namespace hyper
+namespace redtag
 
-/// A job's name, written by `@derive(hyper.Job)` from the struct's own.
-@deriver(hyper.derive_job)
+/// A job's name, written by `@derive(redtag.Job)` from the struct's own.
+@deriver(redtag.derive_job)
 pub trait Job { fn job_name() -> str }
 
 pub fn derive_job(s: std.meta.Schema) -> std.meta.DerivePlan {
@@ -77,7 +77,7 @@ pub struct Item {
     priv payload: str
 }
 
-/// Holds the jobs that are waiting. Provide `hyper.Background.Live`.
+/// Holds the jobs that are waiting. Provide `redtag.Background.Live`.
 pub shareable service Background {
     fn submit(name: str, key: str, payload: str) -> Started from {}
     fn is_running(key: str) -> bool from {}
@@ -173,7 +173,7 @@ priv fn run_job(item: Item) needs { Pages, Background } {
 }
 
 /// Runs every waiting job now, on this thread, and answers how many there were. For tests: provide
-/// `hyper.Background.Live`, call a page, then `hyper.run_jobs()`. Call it once first to list the jobs.
+/// `redtag.Background.Live`, call a page, then `redtag.run_jobs()`. Call it once first to list the jobs.
 pub fn run_jobs() -> u64 needs { Pages, Background } {
     Background.listed(job_names())
     let n: u64 = 0
