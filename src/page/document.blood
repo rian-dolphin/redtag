@@ -1,15 +1,20 @@
 /// Whole HTML documents.
 namespace redtag
 
+/// What else `document` can be given: `document(title, head, body, lang: "ga")`.
+pub struct DocumentOptions {
+    pub lang: str = "en"
+    /// htmx normally keeps copies of recent pages in the browser and shows them again on Back, even after
+    /// someone signs out, so this is off. A site with nothing private can turn it on.
+    pub htmx_history: bool = false
+}
+
 /// A complete HTML document around `body`.
-///
-/// htmx normally keeps copies of recent pages in the browser and shows them again on Back, even after
-/// someone signs out, so this asks it not to. A site with nothing private can turn on `htmx_history`.
-pub fn document(title: str, head: Vec<Html>, body: Html, lang: str = "en", htmx_history: bool = false) -> Html {
-    let history = if htmx_history { "true" } else { "false" }
+pub fn document(title: str, head: Vec<Html>, body: Html, options: DocumentOptions = DocumentOptions {}) -> Html {
+    let history = if options.htmx_history { "true" } else { "false" }
     redtag.html"""
         <!doctype html>
-        <html lang="$lang">
+        <html lang="${options.lang}">
         <head>
         <meta charset="utf-8">
         <meta name="viewport" content="width=device-width, initial-scale=1">

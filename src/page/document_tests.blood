@@ -2,11 +2,12 @@ namespace redtag
 
 test "a document escapes its title and keeps its head and body" {
     let head: Vec<Html> = [redtag.raw("<meta name=\"a\">")]
-    let page = redtag.document("A & <b>", head, redtag.html"<p>Hi</p>", "en-IE")
+    let page = redtag.document("A & <b>", head, redtag.html"<p>Hi</p>", lang: "en-IE")
     let text = page.as_str()
     assert text.starts_with("<!doctype html>")
     assert text.contains("<html lang=\"en-IE\">")
     assert text.contains("<title>A &amp; &lt;b&gt;</title>")
     assert text.contains("<meta name=\"a\">")
+    assert redtag.document("T", head, redtag.t(""), htmx_history: true).as_str().contains("<body hx-history=\"true\">")
     assert text.contains("<body hx-history=\"false\"><p>Hi</p></body>")
 }
