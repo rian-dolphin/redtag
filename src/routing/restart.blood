@@ -1,0 +1,201 @@
+/// Starting the app again when it crashes. A Blood trap, such as an index past the end of a list, ends
+/// the whole process. So `hyper.serve` runs your app as a child of a small parent process, which does
+/// nothing but watch it and start a fresh copy.
+///
+/// A crash still drops every open request, live connection and running job. The request that caused it
+/// is never sent again.
+namespace hyper
+
+/// Holds the parent's process id in the child. Its presence is what makes a process the child.
+pub const PARENT_VAR: str = "HYPER_PARENT"
+
+/// How often the parent looks for signals, and the child for its parent.
+priv const LOOK_MS: u64 = 100
+/// Starts are at least this far apart, so an app that dies at once can't spin the machine.
+priv const MIN_APART_MS: u64 = 50
+/// Waits between starts that never got as far as serving: this, doubling up to the cap.
+priv const FIRST_WAIT_MS: u64 = 100
+priv const MAX_WAIT_MS: u64 = 5_000
+
+/// What the parent does once a child has ended.
+@derive(Copy, Eq, Show)
+priv enum Next {
+    Stop(u8)
+    /// Start again after this many milliseconds.
+    Again(u64)
+}
+
+/// What the parent remembers from one child to the next.
+priv struct Watch {
+    /// Whether any child has got as far as serving.
+    worked: bool = false
+    /// Starts in a row that didn't.
+    failed: u64 = 0
+}
+
+priv fn Watch.after(mut w: Watch, exit: std.sys.Exit, served: bool, lived_ms: u64) -> Next {
+    if exit is .Code(0) { return .Stop(0) }
+    if served {
+        // A crash while serving is most likely one bad request. Waiting would only keep everyone
+        // else out for longer, so start again at once.
+        w.worked = true
+        w.failed = 0
+        return .Again(if lived_ms < MIN_APART_MS { MIN_APART_MS - lived_ms } else { 0 })
+    }
+    // It never started: a taken port, or a bad deploy. Say so, unless it used to work.
+    if !w.worked { return .Stop(match exit { .Code(code) => code, _ => 1 }) }
+    let wait = FIRST_WAIT_MS
+    for _ in 0..std.num.min(w.failed, 10) { wait *= 2 }
+    w.failed += 1
+    .Again(std.num.min(wait, MAX_WAIT_MS))
+}
+
+/// Runs the app as a child process and starts it again whenever it crashes. `true` once it has ended
+/// for good, when `main` should return; `false` in the child, which should carry on and serve.
+///
+/// `hyper.serve` calls this for you. The code before that call, and the layers around it, then run in
+/// both processes. If something there must only happen once, or can only be opened once, call this first:
+///
+///     provide { std.sys.Host } { if hyper.supervise() { return } }
+pub fn supervise() -> bool
+    needs { std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Clock, std.sys.Stdio }
+{
+    if std.sys.Env.var(PARENT_VAR) is .Some(_) || hyper.dev.run_id() != "" { return false }
+    let code = watch_app() catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln("hyper: couldn't start the app: $path: $kind")
+            1
+        }
+    }
+    if code != 0 { std.sys.Process.exit(code) }
+    true
+}
+
+/// Answers the exit code for the parent.
+priv fn watch_app() -> u8
+    needs { std.sys.Process, std.sys.Env, std.sys.Signals, std.sys.Clock, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let signals = std.sys.Signals.open([.Int, .Term, .Usr1])?
+    defer signals.close() ?? ()
+    let program = std.sys.Process.self_path()?
+    let watch = Watch {}
+    let stopping = false
+    while true {
+        let started = std.sys.Clock.now()
+        let child = start_child(program)?
+        let served = false
+        let exit: std.sys.Exit = loop {
+            let ended = child.wait_within(LOOK_MS * 1_000_000) ?? .None
+            // After the child has ended too: it may have said it was serving just before.
+            while (std.sys.Signals.wait(signals, .Some(0)) ?? .None) is .Some(signal) {
+                if signal is .Usr1 { served = true; continue }
+                stopping = true
+                std.sys.Process.kill(child.pid().to_u64(), signal.number()) ?? ()
+            }
+            if ended is .Some(e) { break e }
+        }
+        child.abort()
+        if stopping { return match exit { .Code(code) => code, _ => 0 } }
+        let lived_ms = (std.sys.Clock.now() - started) / 1_000_000
+        match watch.after(exit, served, lived_ms) {
+            .Stop(code) => return code
+            .Again(wait) => {
+                std.sys.Stdio.eprintln("hyper: the app crashed ($exit) after ${lived_ms / 1000} seconds; starting it again")
+                if wait_or_stop(signals, wait) { return 0 }
+            }
+        }
+    }
+    0
+}
+
+/// Waits `ms`, or answers `true` as soon as the process is told to stop.
+priv fn wait_or_stop(signals: std.sys.SignalWatcher, ms: u64) -> bool needs { std.sys.Signals, std.sys.Clock } {
+    let until = std.sys.Clock.now() + ms * 1_000_000
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= until { return false }
+        let got = std.sys.Signals.wait(signals, .Some(until - now)) ?? .None
+        if got is .Some(signal) && !(signal is .Usr1) { return true }
+    }
+    false
+}
+
+/// This program again, with the same arguments. It gets its own group, so that Ctrl-C reaches it once,
+/// through the parent.
+priv fn start_child(program: str) -> std.sys.IoChild needs { std.sys.Process, std.sys.Env } fails { std.sys.IoError } {
+    let cmd = std.sys.command(program)
+    let i: u64 = 0
+    while std.sys.Env.arg(i) is .Some(arg) {
+        cmd.args.push(arg)
+        i += 1
+    }
+    cmd.env = .Some(hyper.internal.env_with(PARENT_VAR, "${std.sys.Process.pid()}"))
+    std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true,
+    })?
+}
+
+/// This process's environment with `name` set to `value`, for a child.
+pub fn hyper.internal.env_with(name: str, value: str) -> Vec<str> needs { std.sys.Env } {
+    let vars: Vec<str> = ["$name=$value"]
+    for e in std.sys.Env.vars_bytes() {
+        let key = std.bytes.to_str(e.key) ?? ""
+        let text = std.bytes.to_str(e.value) ?? ""
+        if key != "" && key != name { vars.push("$key=$text") }
+    }
+    vars
+}
+
+/// The parent's process id, or `.None` when there is no parent.
+priv fn parent_id() -> Option<u64> needs { std.sys.Env } {
+    let text = std.sys.Env.var(PARENT_VAR) ?? ""
+    (try std.num.parse_u64(text)).ok()
+}
+
+/// Tells the parent that the app is serving.
+priv fn tell_parent() needs { std.sys.Env, std.sys.Process } {
+    if parent_id() is .Some(id) { std.sys.Process.kill(id, std.sys.Signal.Usr1.number()) ?? () }
+}
+
+/// Stops the app if its parent has gone, so a killed parent never leaves a copy behind holding the port.
+priv fn follow_parent(parent: Option<u64>, done: std.sync.Atomic<bool>) needs { std.sys.Process, std.sys.Clock } {
+    let .Some(id) = parent else { return }
+    while !done.load(.Acquire) {
+        if (try std.sys.Process.kill(id, 0)) is .Err(_) {
+            std.sys.Process.kill(std.sys.Process.pid().to_u64(), std.sys.Signal.Term.number()) ?? ()
+            return
+        }
+        std.time.sleep(std.time.millis(LOOK_MS.to_i64()))
+    }
+}
+
+// The tests live here because they use this file's private parts.
+
+test "a crash while serving starts the app again at once, however often" {
+    let w = Watch {}
+    for _ in 0..100 { assert w.after(.Code(101), true, 5_000) == .Again(0) }
+    assert w.after(.Signal(9), true, 5_000) == .Again(0)
+    assert w.after(.Code(101), true, 10) == .Again(40)
+}
+
+test "an app that never starts is reported, not repeated" {
+    let w = Watch {}
+    assert w.after(.Code(1), false, 5) == .Stop(1)
+    assert w.after(.Code(101), false, 5) == .Stop(101)
+    assert w.after(.Signal(11), false, 5) == .Stop(1)
+}
+
+test "an app that used to work is tried again, more and more slowly" {
+    let w = Watch {}
+    let _ = w.after(.Code(101), true, 5_000)
+    let waits: Vec<Next> = [w.after(.Code(1), false, 5) for _ in 0..8]
+    assert waits[0] == .Again(100) && waits[1] == .Again(200) && waits[2] == .Again(400) && waits[7] == .Again(5_000)
+    assert w.after(.Code(101), true, 5_000) == .Again(0) && w.after(.Code(1), false, 5) == .Again(100)
+}
+
+test "an app that ends cleanly stays ended" {
+    let w = Watch {}
+    let _ = w.after(.Code(101), true, 5_000)
+    assert w.after(.Code(0), true, 5_000) == .Stop(0)
+}

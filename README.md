@@ -5,7 +5,7 @@
 HTML-first web apps in [Blood](https://github.com/anomalyco/blood): render on the server, swap fragments with [htmx](https://htmx.org), add JavaScript only where you want it.
 
 > [!WARNING]
-> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.19**.
+> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.22**.
 
 ```rust
 fn post_list(posts: Vec<Post>) -> hyper.Html {
@@ -168,6 +168,24 @@ pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExcee
 
 `hyper.Live` carries channels and background jobs. Pages run on 16 worker threads, and up to 10,000 browsers can be connected; `hyper.ServeOptions` changes both. A slow page holds up others only once every worker is busy. Because pages run at the same time, the services they use must be `shareable`.
 
+### When it crashes
+
+A Blood trap, such as an index past the end of a list, ends the whole process, not just the request. So `hyper.serve` runs your app under a small parent process that starts it again at once. The log says which function and line crashed.
+
+A crash still drops every open request, live connection and running job, so avoid them where input comes from a person:
+
+- `v.get(i)` or `v.get_view(i)` instead of `v[i]`
+- `a.checked_sub(b)` where the result could go below zero, such as `(page - 1) * 20` for page 0, and `checked_add` or `checked_mul` for numbers people send
+- a check before dividing
+
+Worth knowing:
+
+- **The request that crashed is never sent again**, so a payment can't run twice.
+- **If the app can't start at all**, for example because the port is taken, it exits with an error and leaves the rest to your host. If it worked before, it keeps trying, up to 5 seconds apart.
+- **`main` runs in both processes** up to `hyper.serve`. If it opens something only one process may hold, call `if hyper.supervise() { return }` first.
+- **To leave restarts to your host**, pass `hyper.ServeOptions { restart: false }`. Check how often it will retry: some give up after a few crashes.
+- Under `blood run -- dev`, a crash waits for your next edit instead.
+
 ### Testing
 
 `provide { Site, hyper.App }` lets a test call pages with `http.call(.Get, "/")`. `assert hyper.route_problem() == ""` checks the whole list, and `hyper.list_routes()` gives each page with its guards, to test that nothing private was left open.
@@ -222,7 +240,7 @@ The repository is `hyperblood`; the package and its prefix are `hyper`. In a pro
 Package {
     name: "myapp"
     entry: "myapp.main"
-    toolchain: "0.0.19"
+    toolchain: "0.0.22"
     deps: [
         Dep { name: "hyper", source: .Git { url: "https://github.com/rian-dolphin/hyperblood.git", branch: "main" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
@@ -249,6 +267,7 @@ blood check && blood test && blood lint
 - `src/routing/`: the page list, typed addresses, channels, jobs and the server
 - `src/http/`: responses, request values and forms
 - `src/dev/`: live reload
+- `tests/restarts/`: an app that crashes on request, and a script that checks it comes back
 - `examples/site/`: a small app that uses the library
 
 Every file under `src/` declares `namespace hyper`, so moving one doesn't change the public API. Changes are listed in [CHANGELOG.md](CHANGELOG.md).

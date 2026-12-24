@@ -22,11 +22,13 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      # Installs the version pinned in workspace.blood. The commit is Blood v0.0.19.
-      - uses: anomalyco/blood/.github/actions/setup-blood@2d107f137191b2c89b36998034017627a48fbf34
+      # Installs the version pinned in workspace.blood. The commit is Blood v0.0.22.
+      - uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937
       - run: blood pkg fetch
       - run: blood check
       - run: blood test
       - run: blood lint
       - name: Build the example
         run: blood build site.main -o ./example-site
+      - name: Crash an app and check that it keeps serving
+        run: blood build restarts.main -o ./restarts && tests/restarts/check.sh ./restarts

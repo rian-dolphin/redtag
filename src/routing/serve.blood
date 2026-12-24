@@ -57,6 +57,8 @@ pub struct ServeOptions {
     pub jobs: u64 = 32
     /// Browsers connected at once, most of them usually just following a channel.
     pub connections: u64 = 10_000
+    /// Whether a small parent process starts the app again when it crashes (see `hyper.supervise`).
+    pub restart: bool = true
     /// How long running jobs get to finish once the process is told to stop, after up to 2 seconds for
     /// open requests. Docker kills a container 10 seconds after asking, so raise its limit with this one.
     pub finish_ms: u64 = 7_000
@@ -70,6 +72,7 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
     needs { Pages, Channels, Background, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
+    if options.restart && supervise() { return }
     // Report a bad list before opening the port.
     let b = http.RouterBuilder.new()
     add_routes(mut b)?
@@ -85,14 +88,21 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
     defer handle.release()
     Channels.attach(handle)
     Background.listed(job_names())
+    let id = parent_id()
+    let done = std.sync.Atomic.new<bool>(false)
     let ended: Option<()> = provide { Hub, Work(run) } {
         scope {
             let pages = fork { pool.run() }
             let jobs = fork { job_workers(options.jobs) }
+            let parent = fork { follow_parent(id, done) }
+            tell_parent()
+            std.sys.Stdio.eprintln("hyper: serving http://localhost:$port")
             let ended: Option<()> = provide { http.WorkerLane.FromPool(pool), Front(run), http.Ticker.None, http.PipeLane.None } { try server.run_on_signals(signals) }
             pool.close()
             Background.close()
             finish_jobs(options.finish_ms)
+            done.store(true, .Release)
+            parent.join_ok()
             jobs.join_ok()
             pages.join_ok()
             ended

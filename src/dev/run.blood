@@ -96,14 +96,8 @@ fn start(program: str, run: str) -> std.sys.IoChild
     needs { std.sys.Process, std.sys.Env }
     fails { std.sys.IoError }
 {
-    let vars: Vec<str> = ["$RUN_VAR=$run"]
-    for e in std.sys.Env.vars_bytes() {
-        let key = std.bytes.to_str(e.key) ?? ""
-        let value = std.bytes.to_str(e.value) ?? ""
-        if key != "" && key != RUN_VAR { vars.push("$key=$value") }
-    }
     let cmd = std.sys.command(program)
-    cmd.env = .Some(vars)
+    cmd.env = .Some(hyper.internal.env_with(RUN_VAR, run))
     std.sys.spawn_io(cmd, std.sys.SpawnOptions {
         stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
     })?

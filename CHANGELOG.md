@@ -4,6 +4,9 @@ Each release lists the Blood version it was tested with. Before 1.0, any release
 
 ## Unreleased
 
+Blood 0.0.22.
+
+- `hyper.serve` starts the app again when it crashes. `ServeOptions.restart` turns that off, and `hyper.supervise` does it earlier in `main`.
 - Added routing: `hyper.Pages`, `hyper.Routes` with mounts and guards, and typed addresses with `hyper.Path`.
 - Added `hyper.serve`, which runs pages on worker threads.
 - Added live updates: `Routes.live`, `hyper.follow` and `hyper.publish`. Channels remember recent events, so browsers catch up after a reload or a dropped connection.
