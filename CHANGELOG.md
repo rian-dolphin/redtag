@@ -5,7 +5,8 @@ Each release lists the Blood version it was tested with. Before 1.0, any release
 ## Unreleased
 
 - Added routing: `hyper.Pages`, `hyper.Routes` with mounts and guards, and typed addresses with `hyper.Path`.
-- Added `hyper.serve`, which runs pages on worker threads, and streaming pages with `Routes.stream`.
+- Added `hyper.serve`, which runs pages on worker threads.
+- Added live updates: `Routes.live`, `hyper.follow` and `hyper.publish`. Channels remember recent events, so browsers catch up after a reload or a dropped connection.
 - Added `hyper.Form`, `hyper.redirect` and `hyper.path_value`.
 - Added live reload: `hyper.dev.run`, started with `blood run -- dev`. The package now also needs the `.Env` and `.Stdio` capabilities.
 - Removed `hyper.cdn.tailwind` and `hyper.cdn.basecoat`: Hyperblood doesn't favour a CSS framework. Put the tags in your page's `head` instead.

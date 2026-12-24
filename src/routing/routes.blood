@@ -66,7 +66,8 @@ pub struct Route {
     pub path: str
     /// The guards around it, outermost first.
     pub guards: Vec<str>
-    pub streams: bool = false
+    /// Whether the browser keeps it open to hear a channel.
+    pub live: bool = false
     /// Why it can't be served, or "".
     pub problem: str = ""
 }
@@ -84,13 +85,12 @@ pub struct Routes {
     priv guards: Vec<str> = []
     /// Only counting, to learn which pages a guard covers.
     priv counting: bool = false
-    /// The matched page streams. `stream` is set on the pass that should run it.
-    priv streaming: bool = false
-    priv stream: Option<Stream> = .None
+    /// The channel the matched page wants the browser to hear.
+    priv follow: Option<Follow> = .None
 }
 
 /// Moves past one page. Answers whether it is the one to run.
-priv fn Routes.turn(mut r: Routes, method: http.Method, move path: str, takes: Option<u64>, streams: bool = false, move problem: str = "") -> bool {
+priv fn Routes.turn(mut r: Routes, method: http.Method, move path: str, takes: Option<u64>, live: bool = false, move problem: str = "") -> bool {
     let id = r.next
     r.next += 1
     if r.counting { return false }
@@ -99,7 +99,7 @@ priv fn Routes.turn(mut r: Routes, method: http.Method, move path: str, takes: O
         let holes = count_holes(path)
         if holes != n { problem = "the path has $holes values but its page takes $n" }
     }
-    r.found.push(Route { method, path, guards: r.guards.clone(), streams, problem })
+    r.found.push(Route { method, path, guards: r.guards.clone(), live, problem })
     false
 }
 
@@ -142,14 +142,13 @@ pub fn Routes.put_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -
 pub fn Routes.patch_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Patch, page) }
 pub fn Routes.delete_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Delete, page) }
 
-/// Lists a page that sends its answer a piece at a time (see `hyper.Stream`).
-pub fn Routes.stream(mut r: Routes, method: http.Method, path: str, page: (http.Request, Stream) -> ()) {
+/// Lists an address the browser keeps open to hear a channel (see `hyper.follow`). `page` says which
+/// channel, and it can return `.None` to show the 404 page instead.
+pub fn Routes.live<A: Input, L: Listen>(mut r: Routes, path: str, page: A -> L) {
     let full = r.under(path)
-    if !r.turn(method, full, .None, true) { return }
-    r.streaming = true
-    let .Some(stream) = r.stream else { return }
+    if !r.turn(.Get, full, A.takes(), true) { return }
     let .Some(req) = std.mem.replace(mut r.req, .None) else { return }
-    page(req, stream)
+    if A.read(req) is .Some(input) { r.follow = L.listen(page(input)) }
 }
 
 /// Puts `prefix` in front of the paths listed in `body`.
@@ -213,8 +212,8 @@ priv fn add_routes(mut b: http.RouterBuilder) needs { Pages } fails { http.Route
 }
 
 /// Runs the page numbered `id`.
-priv fn run_page(id: u32, req: http.Request, stream: Option<Stream> = .None) -> Routes needs { Pages } {
-    let r = Routes { want: .Some(id), req: .Some(req.clone()), stream }
+priv fn run_page(id: u32, req: http.Request) -> Routes needs { Pages } {
+    let r = Routes { want: .Some(id), req: .Some(req.clone()) }
     Pages.routes(mut r)
     r
 }
@@ -232,13 +231,14 @@ priv fn unmatched_page(req: http.Request, answer: http.Response) -> http.Respons
 }
 
 /// Your pages as a plain `http.App`, to call from tests with `http.call(.Get, "/")`. It runs them on the
-/// calling thread and can't stream; `hyper.serve` is the real server.
+/// calling thread, and a `Routes.live` page answers with an empty event stream; `hyper.serve` is the
+/// real server.
 pub layer App: http.App needs { Pages } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } { add_routes(mut b)? }
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(answer) { return unmatched_page(req, answer) }
         let r = run_page(req.route_id, req)
-        if r.streaming { return http.Response.status(501) }
+        if r.follow is .Some(_) { return http.Response.empty(200).with_content_type("text/event-stream") }
         r.out ?? missing_page(req, r.status)
     }
 }

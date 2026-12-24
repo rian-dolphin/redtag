@@ -1,99 +1,14 @@
-/// The server. A reactor thread matches paths and moves bytes; pages run on workers, so a slow one
-/// holds up nobody else until every worker is busy. Streaming pages have workers of their own.
+/// The server. A reactor thread matches paths, moves bytes and holds every open browser; pages run on
+/// workers, so a slow one holds up nobody else until every worker is busy.
 namespace hyper
 
-/// The most a stream may write ahead of its browser before it is dropped.
-const MAX_BEHIND: u64 = 1_048_576
-
-/// An open answer to one browser. A page gets one from `Routes.stream`.
-@derive(Copy)
-pub struct Stream { priv id: u64 }
-
-struct Outbox { id: u64, bytes: std.bytes.Bytes, done: bool = false }
-struct StreamJob { id: u64, route: u32, req: http.Request }
-
-/// Carries what streaming pages write to the browsers. Provide `hyper.Streams.Live`.
-pub shareable service Streams {
-    priv fn attach(handle: http.ServerHandle)
-    priv fn open(id: u64)
-    /// `false` when the browser has gone.
-    priv fn push(id: u64, text: str) -> bool
-    priv fn finish(id: u64)
-    priv fn take(id: u64, mut out: std.bytes.Bytes) -> http.PullStep
-    priv fn forget(id: u64)
-}
-
-/// Sends `html` as one server-sent event called `name`, as htmx's SSE extension expects.
-/// `false` means the browser has gone, so stop working.
-pub fn Stream.event(stream: Stream, name: str, html: Html) -> bool needs { Streams } {
-    Streams.push(stream.id, event_text(name, html.as_str()))
-}
-
-/// The wire form of an event. An event needs a data line even when it has nothing to say.
-priv fn event_text(name: str, text: str) -> str {
-    let out = "event: ${name.replace("\r", " ").replace("\n", " ")}\n"
-    let lines = text.replace("\r\n", "\n").replace("\r", "\n").split("\n")
-    for line in lines { out.push("data: $line\n") }
-    out.push("\n")
-    out
-}
-
-priv fn wake_all(h: std.sync.Shared<std.sync.Mutex<Vec<http.ServerHandle>>>) {
-    std.sync.Shared.with_mutex(h, { mut v => for s in v { s.wake() } })
-}
-
-priv fn release_all(move h: std.sync.Shared<std.sync.Mutex<Vec<http.ServerHandle>>>) {
-    std.sync.Shared.release_mutex_with(move h) { move v =>
-        Vec.drain_with<http.ServerHandle>(move v) { move s => s.release() }
-    }
-}
-
-pub layer Streams.Live: Streams {
-    let server: std.sync.Shared<std.sync.Mutex<Vec<http.ServerHandle>>> = std.sync.Shared.new_mutex<Vec<http.ServerHandle>>(Vec.new_linear<http.ServerHandle>())
-    defer release_all(move server)
-    let boxes: std.sync.Shared<std.sync.Mutex<Vec<Outbox>>> = std.sync.Shared.new_mutex<Vec<Outbox>>([])
-
-    fn attach(handle: http.ServerHandle) {
-        std.sync.Shared.with_mutex(server, { mut v => v.push_linear(handle.share()) })
-    }
-    fn open(id: u64) {
-        std.sync.Shared.with_mutex(boxes, { mut v => v.push(Outbox { id, bytes: std.bytes.Bytes.new() }) })
-    }
-    fn push(id: u64, text: str) -> bool {
-        let ok = std.sync.Shared.with_mutex(boxes, { mut v =>
-            let taken = false
-            for b in mut v {
-                if b.id == id && b.bytes.len() + text.len() <= MAX_BEHIND {
-                    b.bytes.push_str(text)
-                    taken = true
-                }
-            }
-            taken
-        })
-        if ok { wake_all(server) }
-        ok
-    }
-    fn finish(id: u64) {
-        std.sync.Shared.with_mutex(boxes, { mut v => for b in mut v { if b.id == id { b.done = true } } })
-        wake_all(server)
-    }
-    fn take(id: u64, mut out: std.bytes.Bytes) -> http.PullStep {
-        std.sync.Shared.with_mutex(boxes, { mut v =>
-            let step = http.PullStep.Abort
-            for b in mut v {
-                if b.id != id { continue }
-                step = if b.bytes.len() > 0 { http.PullStep.More } else if b.done { http.PullStep.Done } else { http.PullStep.Wait }
-                out.push_bytes(b.bytes.view_of())
-                b.bytes.clear()
-            }
-            step
-        })
-    }
-    fn forget(id: u64) { std.sync.Shared.with_mutex(boxes, { mut v => v.retain({ b => b.id != id }) }) }
-}
+/// The most a browser may fall behind before it is cut off. It reconnects and catches up.
+priv const MAX_BEHIND: u64 = 1_048_576
+/// A quiet channel sends a comment this often, so proxies don't close it.
+priv const HEARTBEAT_MS: u64 = 15_000
 
 /// The reactor's side. `run` is the live reload id, or "".
-priv layer Front(run: str): http.Exchange needs { Pages, Streams } {
+priv layer Front(run: str): http.Exchange needs { Pages, Channels } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         add_routes(mut b)?
         if run != "" { hyper.dev.add_routes(mut b)? }
@@ -103,65 +18,44 @@ priv layer Front(run: str): http.Exchange needs { Pages, Streams } {
         let answer = http.unmatched_response(req) ?? http.Response.status(404)
         .Reply(unmatched_page(req, answer))
     }
-    fn pull(_meta: http.RequestMeta, flight: http.FlightId, mut out: std.bytes.Bytes) -> http.PullStep {
-        Streams.take(flight.raw(), mut out)
+    /// The connection can only be given events from here on.
+    fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
+        if (head.content_type() ?? "").starts_with("text/event-stream") { Channels.join(meta.request_id, meta.conn_id) }
     }
-    /// The page finished or the browser left. The page learns of it from its next `event`.
-    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { Streams.forget(meta.request_id) }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { Channels.leave(meta.request_id, meta.conn_id) }
 }
 
-/// The workers' side: runs a page, or hands a streaming one to the stream workers.
-priv layer Work(jobs: std.sync.Channel<StreamJob>, run: str): http.WorkerHandler needs { Pages, Streams } {
+/// The workers' side: runs a page, or finds which channel a live one should hear.
+priv layer Work(run: str): http.WorkerHandler needs { Pages, Channels } {
     fn handle(meta: http.RequestMeta, mut req: http.Request, _body: http.CompletedBody) -> http.Outcome {
         let r = run_page(meta.route_id, req)
-        if !r.streaming || r.out is .Some(_) {
+        let .Some(follow) = r.follow else {
             let res = r.out ?? missing_page(req, r.status)
             return .Reply(hyper.dev.with_script(move res, run))
         }
-        let id = meta.request_id
-        Streams.open(id)
-        if !(jobs.try_send(StreamJob { id, route: meta.route_id, req: req.clone() }) is .Ok(_)) {
-            Streams.forget(id)
-            return .Reply(missing_page(req, 503))
-        }
-        .Pull { head: http.ResponseHead.sse(), flight: http.FlightId.new(id) }
+        Channels.expect(meta.request_id, follow, req.header("Last-Event-ID") ?? "")
+        // Nginx buffers responses unless told not to.
+        let head = http.ResponseHead.sse()
+        head = (try http.ResponseHead.with_header(head.clone(), "X-Accel-Buffering", "no")).ok() ?? head
+        .Sse { head, config: http.SseConfig { max_queue_bytes: MAX_BEHIND, heartbeat_ms: HEARTBEAT_MS } }
     }
 }
 
-priv fn stream_loop(jobs: std.sync.Channel<StreamJob>) needs { Pages, Streams } {
-    while (try jobs.recv()).ok() is .Some(job) {
-        let _ = run_page(job.route, job.req, .Some(Stream { id: job.id }))
-        Streams.finish(job.id)
-    }
-}
-
-priv fn stream_workers(jobs: std.sync.Channel<StreamJob>, n: u64) needs { Pages, Streams, std.tasks.Tasks } {
-    scope {
-        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
-        for _ in 0..n {
-            let t = fork { stream_loop(jobs) }
-            tasks.push_linear(move t)
-        }
-        for t in move tasks { t.join_ok() }
-    }
-}
-
-/// How many pages and streams may run at once, and who may connect.
+/// How many pages may run at once, and who may connect.
 @derive(Copy)
 pub struct ServeOptions {
     /// `http.LOOPBACK` is this machine only. In a container use `http.ANY_ADDR`.
     pub addr: u32 = http.LOOPBACK
-    pub workers: u64 = 4
-    pub streams: u64 = 4
-    /// Streams waiting for a worker. Beyond this a new one gets a 503.
-    pub waiting: u64 = 64
+    pub workers: u64 = 16
+    /// Browsers connected at once, most of them usually just following a channel.
+    pub connections: u64 = 10_000
 }
 
 /// Serves your `Pages` until the process ends:
 ///
-///     provide { std.sys.Host, std.tasks.PoolTasks, hyper.Streams.Live, Site } { hyper.serve(8099)? }
+///     provide { std.sys.Host, std.tasks.PoolTasks, hyper.Channels.Live, Site } { hyper.serve(8099)? }
 pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
-    needs { Pages, Streams, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.tasks.Tasks }
+    needs { Pages, Channels, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     // Report a bad list before opening the port.
@@ -171,20 +65,15 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
     let run = hyper.dev.run_id()
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: options.workers })?
     defer pool.release()
-    let jobs = std.sync.Channel.new<StreamJob>(options.waiting)
-    defer std.sync.Channel.release(move jobs)
-    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: options.addr, port })?
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: options.addr, port, max_conns: options.connections })?
     defer handle.release()
-    Streams.attach(handle)
-    let ended: Option<()> = provide { http.SseHub.None, Work(jobs, run) } {
+    Channels.attach(handle)
+    let ended: Option<()> = provide { Hub, Work(run) } {
         scope {
             let pages = fork { pool.run() }
-            let streams = fork { stream_workers(jobs, options.streams) }
             let ended: Option<()> = provide { http.WorkerLane.FromPool(pool), Front(run), http.Ticker.None, http.PipeLane.None } { try server.run() }
             pool.close()
-            std.sync.Channel.close(jobs)
             pages.join_ok()
-            streams.join_ok()
             ended
         }
     }

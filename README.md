@@ -95,31 +95,49 @@ fn create(req: http.Request) -> http.Response needs { Db } {
 
 `form.error("year")` and `form.value("year")` give the message and what was typed, to show the form again. `form.fail("title", "Too long")` adds your own message. File uploads aren't supported yet.
 
-### Streaming
+### Live updates
+
+A browser follows a named channel, and any page can publish to it:
 
 ```rust
-r.stream(.Get, "/answer/{id}", answer)
+r.live("/chat/{id}/updates", updates)
 
-fn answer(req: http.Request, stream: hyper.Stream) needs { Ai, hyper.Streams } {
+fn updates(id: u64) -> hyper.Follow { hyper.follow("chat-$id") }
+
+fn say(req: http.Request) -> hyper.Html needs { hyper.Channels } {
+    let _ = hyper.publish("chat-42", hyper.html"<p>Hi</p>")
     ...
-    if !stream.event("token", hyper.t(word)) { return }   // the browser has gone
 }
 ```
 
-These are server-sent events, for htmx's SSE extension.
+On the page, use htmx's [SSE extension](https://htmx.org/extensions/sse/):
+
+```html
+<div hx-ext="sse" sse-connect="/chat/42/updates">
+  <div sse-swap="message" hx-swap="beforeend"></div>
+</div>
+```
+
+- **An open browser costs memory, not a thread**, so thousands can follow at once.
+- **Channels remember their latest events** (up to 2,000, or 512 KB). A browser that drops out reconnects and gets what it missed.
+- **`hyper.follow("reply-7").from_start()`** sends everything remembered first. Use it for a reply that is still being written, so a reloaded page picks up where it was.
+- **`hyper.publish(channel, html, "done")`** names the event, for `sse-swap="done"` or `sse-close="done"`.
+- **A `missed` event** means the channel no longer remembers everything the browser needs, after a long gap or a restart. Load the content again: `hx-get="/chat/42" hx-trigger="sse:missed"`.
+- **Check who is asking.** `updates` can return an `Option<hyper.Follow>`, where `.None` shows the 404 page, or put it inside a `guard`.
+- **Save anything that matters** before publishing it. Channels live in one process's memory, and are forgotten after 5 quiet minutes.
 
 ### Serving
 
 ```rust
 pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
-    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Streams.Live, Site } {
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Channels.Live, Site } {
         if hyper.dev.run("myapp.main") { return }
         hyper.serve(8099)?
     }
 }
 ```
 
-Pages run on 4 worker threads and streams on 4 more; `hyper.ServeOptions` changes that. A slow page holds up others only once every worker is busy. Because pages run at the same time, the services they use must be `shareable`.
+Pages run on 16 worker threads, and up to 10,000 browsers can be connected; `hyper.ServeOptions` changes both. A slow page holds up others only once every worker is busy. Because pages run at the same time, the services they use must be `shareable`.
 
 ### Testing
 
@@ -199,7 +217,7 @@ blood check && blood test && blood lint
 
 - `src/html/`: the `hyper.html"..."` literal and element functions
 - `src/page/`: whole documents and the htmx tag
-- `src/routing/`: the page list, typed addresses and the server
+- `src/routing/`: the page list, typed addresses, channels and the server
 - `src/http/`: responses, request values and forms
 - `src/dev/`: live reload
 - `examples/site/`: a small app that uses the library
@@ -208,7 +226,7 @@ Every file under `src/` declares `namespace hyper`, so moving one doesn't change
 
 ## Not here yet
 
-Sessions and file uploads.
+Background jobs, sessions and file uploads.
 
 ## Credits
 

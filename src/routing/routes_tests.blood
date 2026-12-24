@@ -136,11 +136,6 @@ test "a list that can't work is named" {
     provide { Astray } { assert hyper.route_problem().contains("listed under /docs") }
 }
 
-test "events are framed for the browser, even empty ones" {
-    assert event_text("token", "a\nb") == "event: token\ndata: a\ndata: b\n\n"
-    assert event_text("do\nne", "") == "event: do ne\ndata: \n\n"
-}
-
 test "a redirect moves the whole page for htmx" {
     provide { Users.ByHeader, Big, App } {
         assert (call(.Get, "/dashboard").header("Location") ?? "") == "/login"

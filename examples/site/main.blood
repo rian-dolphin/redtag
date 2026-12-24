@@ -81,7 +81,7 @@ pub layer Site: hyper.Pages needs { std.sys.Fs } {
 }
 
 pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
-    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Streams.Live, Site } {
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Channels.Live, Site } {
         if hyper.dev.run("site.main", ["../../src"]) { return }
         std.sys.Stdio.eprintln("http://localhost:8099")
         hyper.serve(8099)?

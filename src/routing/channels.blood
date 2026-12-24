@@ -1,0 +1,373 @@
+/// Live updates. A browser follows a named channel, and any page or job publishes to it:
+///
+///     r.live("/chat/{id}/updates", chat_updates)
+///
+///     fn chat_updates(id: u64) -> hyper.Follow { hyper.follow("chat-$id") }
+///
+///     hyper.publish("chat-42", hyper.html"<p>Hi</p>")
+///
+/// An open browser is a few hundred bytes on the server's event loop, not a thread. Each channel
+/// remembers its latest events, so a browser that drops out carries on where it left off. That
+/// memory goes with the process: save anything that matters before you publish it.
+namespace hyper
+
+/// The most one channel remembers.
+priv const KEEP_EVENTS: u64 = 2_000
+priv const KEEP_BYTES: u64 = 524_288
+/// A channel nobody follows or publishes to is forgotten after this long.
+priv const KEEP_NS: u64 = 300_000_000_000
+/// The most channels remembered at once. The one idle longest makes way, if nobody is following it.
+priv const KEEP_CHANNELS: u64 = 10_000
+
+/// The event a browser gets when it asked for more than the channel still remembers. Load the
+/// content again on it: `hx-trigger="sse:missed"`.
+pub const MISSED: str = "missed"
+
+/// Which channel a browser should hear, and from where.
+pub struct Follow {
+    priv channel: str
+    priv replay: bool = false
+}
+
+/// New events on `channel`. A browser that reconnects also gets the ones it missed.
+pub fn follow(move channel: str) -> Follow { Follow { channel } }
+
+/// Everything the channel remembers first, then new events. For a reply that may already be under way.
+pub fn Follow.from_start(move f: Follow) -> Follow { Follow { replay: true, ..f } }
+
+/// What a `Routes.live` page can return.
+pub trait Listen { fn listen(move x: Self) -> Option<Follow> }
+impl Listen for Follow { fn listen(move x: Follow) -> Option<Follow> { .Some(x) } }
+impl Listen for Option<Follow> { fn listen(move x: Option<Follow>) -> Option<Follow> { x } }
+
+/// Sends `html` to every browser following `channel`, and answers how many there were. `event` is the
+/// name htmx listens for: `sse-swap="message"`.
+pub fn publish(channel: str, html: Html, event: str = "message") -> u64 needs { Channels } {
+    let text = html.as_str().to_owned()
+    Channels.publish(channel, event, text)
+}
+
+/// Forgets what `channel` remembers. Its followers stay.
+pub fn forget(channel: str) needs { Channels } { Channels.forget(channel) }
+
+/// Carries events to browsers. Provide `hyper.Channels.Live`.
+pub shareable service Channels {
+    fn publish(channel: str, event: str, text: str) -> u64 from {}
+    fn forget(channel: str)
+    /// Lets the server be woken when there is something to send.
+    priv fn attach(handle: http.ServerHandle)
+    /// Remembers what request `id` wants until its connection is ready to `join`.
+    priv fn expect(id: u64, move follow: Follow, last_id: str)
+    priv fn join(id: u64, conn: http.ConnId)
+    priv fn leave(id: u64, conn: http.ConnId)
+    priv fn drain() -> Vec<http.SseDelivery>
+    priv fn followers(channel: str) -> u64
+}
+
+priv struct Event { seq: u64, name: str, text: str }
+
+priv struct Channel {
+    events: Vec<Event> = []
+    bytes: u64 = 0
+    next: u64 = 1
+    followers: Map<u64, http.ConnId> = Map.new()
+    used_ns: u64 = 0
+}
+
+priv struct Want { follow: Follow, last_id: str }
+
+/// Everything the channels know, behind one lock.
+priv struct Board {
+    /// Tells this process's event ids from an earlier one's.
+    epoch: u64
+    channels: std.SecureMap<str, Channel>
+    /// The channel each open connection follows.
+    joined: Map<u64, str> = Map.new()
+    wants: Map<u64, Want> = Map.new()
+    outgoing: Vec<http.SseDelivery> = []
+}
+
+priv fn event_id(epoch: u64, seq: u64) -> str { "$epoch-$seq" }
+
+/// The number in an id this process gave out, or `.None` for anything else.
+priv fn parse_id(epoch: u64, id: str) -> Option<u64> {
+    let parts = id.split("-")
+    if parts.len() != 2 || parts[0] != "$epoch" { return .None }
+    (try std.num.parse_u64(parts[1])).ok()
+}
+
+priv fn to_frame(epoch: u64, e: Event) -> http.SseFrame {
+    http.SseFrame { event: e.name.clone(), id: event_id(epoch, e.seq), data: e.text.clone() }
+}
+
+/// Adds an event and drops the oldest past the limits. The newest always stays.
+priv fn Channel.add(mut c: Channel, name: str, text: str, now: u64) -> Event {
+    let e = Event { seq: c.next, name: name.clone(), text: text.clone() }
+    c.next += 1
+    c.used_ns = now
+    c.bytes += text.len()
+    c.events.push(e.clone())
+    if c.events.len() > KEEP_EVENTS || (c.bytes > KEEP_BYTES && c.events.len() > 1) {
+        // Drop a quarter at once, so a busy channel doesn't shift its list on every event.
+        let drop: u64 = 0
+        while drop + 1 < c.events.len() && (c.events.len() - drop > KEEP_EVENTS * 3 / 4 || c.bytes > KEEP_BYTES * 3 / 4) {
+            c.bytes -= c.events[drop].text.len()
+            drop += 1
+        }
+        c.events = c.events.slice(drop, c.events.len())
+    }
+    e
+}
+
+/// What a browser joining now should be sent first, and whether something it needs is gone.
+priv fn Channel.catch_up(c: Channel, epoch: u64, want: Want) -> (Vec<Event>, bool) {
+    let none: Vec<Event> = []
+    let from: u64 = if want.last_id != "" {
+        // An id from an earlier process, or from a channel since forgotten, can't be resumed.
+        let .Some(seen) = parse_id(epoch, want.last_id) else { return (move none, true) }
+        if seen >= c.next { return (move none, true) }
+        seen + 1
+    } else if want.follow.replay { 1 } else { return (move none, false) }
+    let oldest = if c.events.is_empty() { c.next } else { c.events[0].seq }
+    ([e.clone() for e in c.events if e.seq >= from], from < oldest)
+}
+
+priv fn Board.publish(mut b: Board, channel: str, event: str, text: str, now: u64) -> u64 {
+    b.make_room(channel, now)
+    let epoch = b.epoch
+    let out: Vec<http.SseDelivery> = []
+    b.with_channel(channel, { mut c =>
+        let frame = to_frame(epoch, c.add(event, text, now))
+        for conn in c.followers.values_view() { out.push(http.SseDelivery { conn, frame: frame.clone() }) }
+    })
+    let sent = out.len()
+    b.outgoing.append_move(move out)
+    sent
+}
+
+priv fn Board.with_channel(mut b: Board, name: str, body: (mut Channel) -> ()) {
+    let at = b.channels.index_of_str_opt(name) ?? {
+        let _ = b.channels.put(name.clone(), Channel {})
+        b.channels.index_of_str_opt(name) ?? return
+    }
+    b.channels.with_value_mut(at, body)
+}
+
+/// Forgets channels that have gone quiet, when a new one is about to start.
+priv fn Board.make_room(mut b: Board, name: str, now: u64) {
+    if b.channels.index_of_str_opt(name) is .Some(_) { return }
+    let quiet: Vec<str> = []
+    let oldest: Option<u64> = .None
+    let oldest_name = ""
+    let full = b.channels.len() >= KEEP_CHANNELS
+    b.channels.for_each { k, c =>
+        if !c.followers.is_empty() { return }
+        if now > c.used_ns && now - c.used_ns > KEEP_NS { quiet.push(k.clone()) }
+        if full && c.used_ns < (oldest ?? std.u64.MAX) {
+            oldest = .Some(c.used_ns)
+            oldest_name = k.clone()
+        }
+    }
+    if quiet.is_empty() && oldest_name != "" { quiet.push(oldest_name) }
+    for k in quiet { let _ = b.channels.remove(k) }
+}
+
+priv fn Board.join(mut b: Board, id: u64, conn: http.ConnId, now: u64) {
+    let .Some(want) = b.wants.remove(id) else { return }
+    let name = want.follow.channel.clone()
+    b.make_room(name, now)
+    let epoch = b.epoch
+    let out: Vec<http.SseDelivery> = []
+    b.with_channel(name, { mut c =>
+        c.used_ns = now
+        let (events, missed) = c.catch_up(epoch, want)
+        if missed {
+            // Its id is where the browser now stands, so it doesn't ask for the same gap again.
+            let seq = if events.is_empty() { c.next - 1 } else { events[0].seq - 1 }
+            out.push(http.SseDelivery { conn, frame: to_frame(epoch, Event { seq, name: MISSED, text: "" }) })
+        }
+        for e in events { out.push(http.SseDelivery { conn, frame: to_frame(epoch, e) }) }
+        let _ = c.followers.put(conn.raw(), conn)
+    })
+    let _ = b.joined.put(conn.raw(), move name)
+    b.outgoing.append_move(move out)
+}
+
+priv fn Board.leave(mut b: Board, id: u64, conn: http.ConnId, now: u64) {
+    let _ = b.wants.remove(id)
+    let .Some(name) = b.joined.remove(conn.raw()) else { return }
+    if b.channels.index_of_str_opt(name) is .Some(at) {
+        b.channels.with_value_mut(at, { mut c =>
+            let _ = c.followers.remove(conn.raw())
+            c.used_ns = now
+        })
+    }
+    if b.outgoing.any({ d => d.conn.raw() == conn.raw() }) { b.outgoing.retain({ d => d.conn.raw() != conn.raw() }) }
+}
+
+priv fn Board.forget(mut b: Board, name: str) {
+    if b.channels.index_of_str_opt(name) is .Some(at) {
+        b.channels.with_value_mut(at, { mut c =>
+            c.events.clear()
+            c.bytes = 0
+        })
+    }
+}
+
+priv fn wake_all(h: std.sync.Shared<std.sync.Mutex<Vec<http.ServerHandle>>>) {
+    std.sync.Shared.with_mutex(h, { mut v => for s in v { s.wake() } })
+}
+
+priv fn release_all(move h: std.sync.Shared<std.sync.Mutex<Vec<http.ServerHandle>>>) {
+    std.sync.Shared.release_mutex_with(move h) { move v =>
+        Vec.drain_with<http.ServerHandle>(move v) { move s => s.release() }
+    }
+}
+
+priv fn new_board() -> std.sync.Shared<std.sync.Mutex<Board>> needs { std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    std.sync.Shared.new_mutex<Board>(Board { epoch: std.sys.Clock.wall().ns.to_u64(), channels: std.SecureMap.new<str, Channel>()? })
+}
+
+pub layer Channels.Live: Channels needs { std.sys.Random, std.sys.Clock } fails { std.sys.IoError } {
+    let server: std.sync.Shared<std.sync.Mutex<Vec<http.ServerHandle>>> = std.sync.Shared.new_mutex<Vec<http.ServerHandle>>(Vec.new_linear<http.ServerHandle>())
+    defer release_all(move server)
+    let board: std.sync.Shared<std.sync.Mutex<Board>> = new_board()?
+
+    fn publish(channel: str, event: str, text: str) -> u64 {
+        let now = std.sys.Clock.now()
+        let sent = std.sync.Shared.with_mutex(board, { mut b => b.publish(channel, event, text, now) })
+        if sent > 0 { wake_all(server) }
+        sent
+    }
+    fn forget(channel: str) { std.sync.Shared.with_mutex(board, { mut b => b.forget(channel) }) }
+    fn attach(handle: http.ServerHandle) {
+        std.sync.Shared.with_mutex(server, { mut v => v.push_linear(handle.share()) })
+    }
+    fn expect(id: u64, move follow: Follow, last_id: str) {
+        std.sync.Shared.with_mutex(board, { mut b => let _ = b.wants.put(id, Want { follow: follow.clone(), last_id: last_id.clone() }) })
+    }
+    fn join(id: u64, conn: http.ConnId) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(board, { mut b => b.join(id, conn, now) })
+        wake_all(server)
+    }
+    fn leave(id: u64, conn: http.ConnId) {
+        let now = std.sys.Clock.now()
+        std.sync.Shared.with_mutex(board, { mut b => b.leave(id, conn, now) })
+    }
+    fn drain() -> Vec<http.SseDelivery> {
+        std.sync.Shared.with_mutex(board, { mut b => std.mem.replace(mut b.outgoing, []) })
+    }
+    fn followers(channel: str) -> u64 {
+        std.sync.Shared.with_mutex(board, { mut b =>
+            if b.channels.get_view_str(channel) is .Some(c) { c.followers.len() } else { 0 }
+        })
+    }
+}
+
+/// How the reactor collects events: Blood's server asks its `SseHub` what to send on every turn.
+priv layer Hub: http.SseHub needs { Channels } {
+    fn subscribe(_conn: http.ConnId, _topic: str) -> bool { false }
+    fn unsubscribe(_conn: http.ConnId, _topic: str) {}
+    fn unsubscribe_all(conn: http.ConnId) { Channels.leave(std.u64.MAX, conn) }
+    fn publish(_topic: str, _frame: http.SseFrame) -> u64 { 0 }
+    fn push_to(_conn: http.ConnId, _frame: http.SseFrame) -> bool { false }
+    fn drain_pending() -> Vec<http.SseDelivery> { Channels.drain() }
+    fn subscriber_count(topic: str) -> u64 { Channels.followers(topic) }
+}
+
+// The tests live here because they use this file's private parts.
+
+priv fn test_board() -> Board { Board { epoch: 9, channels: std.SecureMap.with_key<str, Channel>(std.crypto.SipKey.from_bytes([7u8; 16])) } }
+priv fn test_conn(n: u32) -> http.ConnId { http.ConnId { slot: n, gen: 1 } }
+
+/// Joins a browser and answers what it is sent at once.
+priv fn test_join(mut b: Board, n: u32, move follow: Follow, last_id: str = "") -> str {
+    b.outgoing.clear()
+    let _ = b.wants.put(n.to_u64(), Want { follow, last_id: last_id.clone() })
+    b.join(n.to_u64(), test_conn(n), 0)
+    test_going_out(mut b)
+}
+
+/// What is waiting to go out, as `slot:event:text`, and empties it.
+priv fn test_going_out(mut b: Board) -> str {
+    let out: Vec<str> = []
+    for d in b.outgoing { out.push("${d.conn.slot}:${d.frame.event}:${d.frame.data}") }
+    b.outgoing.clear()
+    std.text.join(out, " ")
+}
+
+test "an event reaches a channel's followers and nobody else" {
+    let b = test_board()
+    let _ = test_join(mut b, 1, hyper.follow("a"))
+    let _ = test_join(mut b, 2, hyper.follow("a"))
+    let _ = test_join(mut b, 3, hyper.follow("b"))
+    assert b.publish("a", "message", "hi", 0) == 2
+    assert test_going_out(mut b) == "1:message:hi 2:message:hi"
+    b.leave(1, test_conn(1), 0)
+    assert b.publish("a", "message", "bye", 0) == 1 && test_going_out(mut b) == "2:message:bye"
+}
+
+test "a new follower hears only what is new, unless it asks for the start" {
+    let b = test_board()
+    let _ = b.publish("a", "token", "one", 0)
+    let _ = b.publish("a", "token", "two", 0)
+    assert test_join(mut b, 1, hyper.follow("a")) == ""
+    assert test_join(mut b, 2, hyper.follow("a").from_start()) == "2:token:one 2:token:two"
+    let _ = b.publish("a", "token", "three", 0)
+    assert test_going_out(mut b) == "1:token:three 2:token:three"
+}
+
+test "a browser that drops out carries on after the last event it saw" {
+    let b = test_board()
+    for t in ["one", "two", "three"] { let _ = b.publish("a", "token", t, 0) }
+    assert test_join(mut b, 1, hyper.follow("a"), "9-1") == "1:token:two 1:token:three"
+    assert test_join(mut b, 2, hyper.follow("a").from_start(), "9-3") == ""
+}
+
+test "a gap is announced: after a restart, a made-up id, or too long away" {
+    let b = test_board()
+    let _ = b.publish("a", "token", "one", 0)
+    assert test_join(mut b, 1, hyper.follow("a"), "8-1") == "1:missed:"
+    assert test_join(mut b, 2, hyper.follow("a"), "9-50") == "2:missed:" && test_join(mut b, 3, hyper.follow("a"), "junk") == "3:missed:"
+    for _ in 0..3000 { let _ = b.publish("a", "token", "x", 0) }
+    assert test_join(mut b, 4, hyper.follow("a"), "9-1").starts_with("4:missed: 4:token:x")
+}
+
+test "a missed notice moves the browser on, so the gap is announced once" {
+    let b = test_board()
+    let _ = b.publish("a", "token", "one", 0)
+    let _ = b.wants.put(1, Want { follow: hyper.follow("a"), last_id: "8-7" })
+    b.join(1, test_conn(1), 0)
+    let id = b.outgoing[0].frame.id.clone()
+    assert test_join(mut b, 2, hyper.follow("a"), id) == ""
+}
+
+test "a channel's memory is limited by count and by size" {
+    let b = test_board()
+    for _ in 0..5000 { let _ = b.publish("many", "m", "x", 0) }
+    let big = "0123456789abcdef".repeat(4096)
+    for _ in 0..50 { let _ = b.publish("big", "m", big, 0) }
+    let many = b.channels.get_cloned_str("many") ?? Channel {}
+    let large = b.channels.get_cloned_str("big") ?? Channel {}
+    assert many.events.len() <= KEEP_EVENTS && many.next == 5001
+    assert large.bytes <= KEEP_BYTES && large.events.len() > 1
+}
+
+test "quiet channels are forgotten, but never one with followers" {
+    let b = test_board()
+    let _ = b.publish("old", "m", "x", 0)
+    let _ = test_join(mut b, 1, hyper.follow("watched"))
+    let _ = b.publish("new", "m", "x", KEEP_NS + 1)
+    assert !b.channels.contains_str("old") && b.channels.contains_str("watched") && b.channels.contains_str("new")
+}
+
+test "forgetting a channel keeps its followers and its numbering" {
+    let b = test_board()
+    let _ = test_join(mut b, 1, hyper.follow("a"))
+    let _ = b.publish("a", "m", "one", 0)
+    b.forget("a")
+    b.outgoing.clear()
+    assert test_join(mut b, 2, hyper.follow("a").from_start()) == "2:missed:"
+    assert b.publish("a", "m", "two", 0) == 2 && b.outgoing[0].frame.id == "9-2"
+}
