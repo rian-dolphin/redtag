@@ -17,6 +17,8 @@ namespace hyper
 /// An app's pages. It runs on several threads at once, so the services it needs must be `shareable`.
 pub shareable service Pages {
     fn routes(mut r: Routes)
+    /// The app's background jobs (see `hyper.start`).
+    fn jobs(mut _j: Jobs) {}
     /// The page for an address that has none (404), a method it doesn't take (405) or a bad query value (400).
     fn missing(_req: http.Request, status: u16) -> http.Response { http.Response.status(status) }
 }
@@ -186,14 +188,14 @@ pub fn list_routes() -> Vec<Route> needs { Pages } {
     r.found
 }
 
-/// The first thing wrong with the app's list, or "". One line tests them all:
+/// The first thing wrong with the app's pages or jobs, or "". One line tests them all:
 /// `assert hyper.route_problem() == ""`.
 pub fn route_problem() -> str needs { Pages } {
     let b = http.RouterBuilder.new()
     try {
         add_routes(mut b)?
         let _ = b.compile()?
-        ""
+        job_problem()
     } catch {
         e => "$e"
     }

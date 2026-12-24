@@ -126,18 +126,47 @@ On the page, use htmx's [SSE extension](https://htmx.org/extensions/sse/):
 - **Check who is asking.** `updates` can return an `Option<hyper.Follow>`, where `.None` shows the 404 page, or put it inside a `guard`.
 - **Save anything that matters** before publishing it. Channels live in one process's memory, and are forgotten after 5 quiet minutes.
 
+### Background jobs
+
+A page can start work and answer without waiting for it:
+
+```rust
+@derive(std.Json, hyper.Job)
+struct WriteReply { chat: u64, prompt: str }
+
+fn write_reply(job: WriteReply) needs { Ai, Db, hyper.Channels } {
+    // publish each piece to "chat-${job.chat}" as it arrives, then save the whole reply
+}
+
+fn send(req: http.Request) -> hyper.Html needs { hyper.Background } {
+    match hyper.start_once("chat-42", WriteReply { chat: 42, prompt: hyper.form_value(req, "prompt") }) {
+        .Yes => ...
+        .AlreadyRunning => ...
+        .Full | .NotListed => ...
+    }
+}
+```
+
+List each job in the same layer as the pages: `fn jobs(mut j: hyper.Jobs) { j.on(write_reply) }`.
+
+- **`hyper.start_once(key, job)`** does nothing if a job with that key is still waiting or running, so a double click can't start two. `hyper.start(job)` has no such check.
+- **`hyper.running(key)`** says whether to show a reply in progress or the saved one.
+- **Up to 32 jobs run at once** (`hyper.ServeOptions`), each on its own thread, and 1,000 can wait.
+- **Jobs live in memory.** On Ctrl-C or SIGTERM, running jobs get 7 seconds to finish and waiting ones are dropped. A crash loses both, so save progress that matters.
+- **In tests**, provide `hyper.Background.Live` and call `hyper.run_jobs()`: once to begin with, and again to run what has been started.
+
 ### Serving
 
 ```rust
 pub fn main() fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded } {
-    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Channels.Live, Site } {
+    provide { std.sys.Host, std.tasks.PoolTasks, hyper.Live, Site } {
         if hyper.dev.run("myapp.main") { return }
         hyper.serve(8099)?
     }
 }
 ```
 
-Pages run on 16 worker threads, and up to 10,000 browsers can be connected; `hyper.ServeOptions` changes both. A slow page holds up others only once every worker is busy. Because pages run at the same time, the services they use must be `shareable`.
+`hyper.Live` carries channels and background jobs. Pages run on 16 worker threads, and up to 10,000 browsers can be connected; `hyper.ServeOptions` changes both. A slow page holds up others only once every worker is busy. Because pages run at the same time, the services they use must be `shareable`.
 
 ### Testing
 
@@ -217,7 +246,7 @@ blood check && blood test && blood lint
 
 - `src/html/`: the `hyper.html"..."` literal and element functions
 - `src/page/`: whole documents and the htmx tag
-- `src/routing/`: the page list, typed addresses, channels and the server
+- `src/routing/`: the page list, typed addresses, channels, jobs and the server
 - `src/http/`: responses, request values and forms
 - `src/dev/`: live reload
 - `examples/site/`: a small app that uses the library
@@ -226,7 +255,7 @@ Every file under `src/` declares `namespace hyper`, so moving one doesn't change
 
 ## Not here yet
 
-Background jobs, sessions and file uploads.
+Sessions and file uploads.
 
 ## Credits
 

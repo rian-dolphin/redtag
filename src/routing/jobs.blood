@@ -1,0 +1,201 @@
+/// Background jobs: work a page starts and doesn't wait for, such as writing an AI reply.
+///
+///     @derive(std.Json, hyper.Job)
+///     struct WriteReply { chat: u64, prompt: str }
+///
+///     fn write_reply(job: WriteReply) needs { Ai, hyper.Channels } { .. }
+///
+/// List it beside the pages, and start it from any page or other job:
+///
+///     fn jobs(mut j: hyper.Jobs) { j.on(write_reply) }
+///
+///     hyper.start_once("chat-42", WriteReply { chat: 42, prompt })
+///
+/// Jobs live in this process's memory. One that is waiting or running when the process ends is lost,
+/// so save what matters as it goes.
+namespace hyper
+
+/// A job's name, written by `@derive(hyper.Job)` from the struct's own.
+@deriver(hyper.derive_job)
+pub trait Job { fn job_name() -> str }
+
+pub fn derive_job(s: std.meta.Schema) -> std.meta.DerivePlan {
+    let b = std.meta.builder(s)
+    let name = std.meta.str_lit(mut b, std.meta.def_info(s, s.target).path)
+    std.meta.emit(b, [std.meta.ImplFn { name: "job_name", overflow: .Default, body: name }])
+}
+
+priv fn name_of<T: Job>() -> str { T.job_name() }
+
+/// What became of a job you started.
+@derive(Copy, Eq, Show)
+pub enum Started {
+    /// It is running, or will as soon as a worker is free.
+    Yes
+    /// `start_once` found a job with that key still waiting or running.
+    AlreadyRunning
+    /// Too many jobs are waiting. Ask the person to try again.
+    Full
+    /// The app's `jobs` doesn't list it.
+    NotListed
+}
+
+/// Runs `job` in the background.
+pub fn start<T: Job + std.Json>(job: T) -> Started needs { Background } {
+    Background.submit(name_of<T>(), "", std.json.encode<T>(job))
+}
+
+/// Runs `job` unless one started with the same `key` hasn't finished, so a double click or a second
+/// tab can't start it twice.
+pub fn start_once<T: Job + std.Json>(key: str, job: T) -> Started needs { Background } {
+    Background.submit(name_of<T>(), key, std.json.encode<T>(job))
+}
+
+/// Whether a job started with `key` is still waiting or running.
+pub fn running(key: str) -> bool needs { Background } { Background.is_running(key) }
+
+/// The list of an app's jobs. Like `Routes`, it is read once at startup and again to run each job.
+pub struct Jobs {
+    priv want: Option<Item> = .None
+    priv found: Vec<str> = []
+    priv ran: bool = false
+}
+
+/// Lists a job. Which one it is comes from the struct `run` takes.
+pub fn Jobs.on<T: Job + std.Json>(mut j: Jobs, run: T -> ()) {
+    let name = name_of<T>()
+    let .Some(item) = j.want else { j.found.push(move name); return }
+    if item.name != name || j.ran { return }
+    j.ran = true
+    if (try std.json.decode<T>(item.payload)).ok() is .Some(job) { run(job) }
+}
+
+/// One started job, waiting for a worker.
+pub struct Item {
+    priv name: str
+    priv key: str
+    priv payload: str
+}
+
+/// Holds the jobs that are waiting. Provide `hyper.Background.Live`.
+pub shareable service Background {
+    fn submit(name: str, key: str, payload: str) -> Started from {}
+    fn is_running(key: str) -> bool from {}
+    /// Says which jobs exist. Until then every job is `NotListed`.
+    priv fn listed(names: Vec<str>)
+    /// The next job, waiting for one if need be. `.None` once closed.
+    priv fn next() -> Option<Item>
+    /// The next job if there is one now.
+    priv fn next_now() -> Option<Item>
+    priv fn finished(key: str)
+    /// Jobs being run.
+    priv fn busy() -> u64
+    /// Takes no more jobs, drops the ones waiting and lets the workers go.
+    priv fn close()
+}
+
+/// Jobs waiting beyond this many are turned away.
+priv const MAX_WAITING: u64 = 1_000
+
+priv struct JobState {
+    names: Set<str> = Set.new()
+    /// Keys of keyed jobs that haven't finished.
+    keys: Set<str> = Set.new()
+    busy: u64 = 0
+    closed: bool = false
+}
+
+priv fn release_queue(move q: std.sync.Channel<Item>) { std.sync.Channel.release(move q) }
+
+pub layer Background.Live: Background {
+    let queue: std.sync.Channel<Item> = std.sync.Channel.new<Item>(MAX_WAITING)
+    defer release_queue(move queue)
+    let state: std.sync.Shared<std.sync.Mutex<JobState>> = std.sync.Shared.new_mutex<JobState>(JobState {})
+
+    fn submit(name: str, key: str, payload: str) -> Started {
+        // Sending under the lock keeps a key and its job in step. The send never waits.
+        std.sync.Shared.with_mutex(state, { mut st =>
+            if !st.names.contains(name) { Started.NotListed }
+            else if key != "" && st.keys.contains(key) { Started.AlreadyRunning }
+            else if st.closed || !(queue.try_send(Item { name: name.clone(), key: key.clone(), payload: payload.clone() }) is .Ok(_)) { Started.Full }
+            else {
+                if key != "" { let _ = st.keys.insert(key.clone()) }
+                Started.Yes
+            }
+        })
+    }
+    fn is_running(key: str) -> bool { std.sync.Shared.with_mutex(state, { mut st => st.keys.contains(key) }) }
+    fn listed(names: Vec<str>) {
+        std.sync.Shared.with_mutex(state, { mut st => for n in names { let _ = st.names.insert(n.clone()) } })
+    }
+    fn next() -> Option<Item> {
+        let item = (try queue.recv()).ok()
+        std.sync.Shared.with_mutex(state, { mut st =>
+            // One already on its way out when the queue closed is dropped with the rest.
+            if item is .Some(_) && !st.closed { st.busy += 1; item.clone() } else { .None }
+        })
+    }
+    fn next_now() -> Option<Item> {
+        let item = queue.try_recv().ok()
+        if item is .Some(_) { std.sync.Shared.with_mutex(state, { mut st => st.busy += 1 }) }
+        item
+    }
+    fn finished(key: str) {
+        std.sync.Shared.with_mutex(state, { mut st =>
+            st.busy -= 1
+            if key != "" { let _ = st.keys.remove(key) }
+        })
+    }
+    fn busy() -> u64 { std.sync.Shared.with_mutex(state, { mut st => st.busy }) }
+    fn close() {
+        std.sync.Shared.with_mutex(state, { mut st => st.closed = true })
+        std.sync.Channel.close(queue)
+    }
+}
+
+/// The names of the app's jobs, in list order.
+priv fn job_names() -> Vec<str> needs { Pages } {
+    let j = Jobs {}
+    Pages.jobs(mut j)
+    j.found
+}
+
+priv fn job_problem() -> str needs { Pages } {
+    let seen: Set<str> = Set.new()
+    for name in job_names() { if !seen.insert(name.clone()) { return "the job $name is listed twice" } }
+    ""
+}
+
+priv fn run_job(item: Item) needs { Pages, Background } {
+    let j = Jobs { want: .Some(item.clone()) }
+    Pages.jobs(mut j)
+    Background.finished(item.key)
+}
+
+/// Runs every waiting job now, on this thread, and answers how many there were. For tests: provide
+/// `hyper.Background.Live`, call a page, then `hyper.run_jobs()`. Call it once first to list the jobs.
+pub fn run_jobs() -> u64 needs { Pages, Background } {
+    Background.listed(job_names())
+    let n: u64 = 0
+    while Background.next_now() is .Some(item) {
+        run_job(item)
+        n += 1
+    }
+    n
+}
+
+priv fn job_loop() needs { Pages, Background } {
+    while Background.next() is .Some(item) { run_job(item) }
+}
+
+/// Runs `n` job workers until the queue closes.
+priv fn job_workers(n: u64) needs { Pages, Background, std.tasks.Tasks } {
+    scope {
+        let tasks = Vec.new_linear<std.tasks.Task<(), std.tasks.NoError>>()
+        for _ in 0..n {
+            let t = fork { job_loop() }
+            tasks.push_linear(move t)
+        }
+        for t in move tasks { t.join_ok() }
+    }
+}

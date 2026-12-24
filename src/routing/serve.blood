@@ -4,6 +4,8 @@ namespace hyper
 
 /// The most a browser may fall behind before it is cut off. It reconnects and catches up.
 priv const MAX_BEHIND: u64 = 1_048_576
+/// How long open requests get to finish when the process is told to stop.
+priv const DRAIN_MS: u64 = 2_000
 /// A quiet channel sends a comment this often, so proxies don't close it.
 priv const HEARTBEAT_MS: u64 = 15_000
 
@@ -41,41 +43,73 @@ priv layer Work(run: str): http.WorkerHandler needs { Pages, Channels } {
     }
 }
 
-/// How many pages may run at once, and who may connect.
+/// What an app needs beside its pages: `provide { std.sys.Host, std.tasks.PoolTasks, hyper.Live, Site }`.
+pub bundle Live = { hyper.Channels.Live, hyper.Background.Live }
+
+/// How much may happen at once, and who may connect.
 @derive(Copy)
 pub struct ServeOptions {
     /// `http.LOOPBACK` is this machine only. In a container use `http.ANY_ADDR`.
     pub addr: u32 = http.LOOPBACK
+    /// Pages running at once.
     pub workers: u64 = 16
+    /// Background jobs running at once.
+    pub jobs: u64 = 32
     /// Browsers connected at once, most of them usually just following a channel.
     pub connections: u64 = 10_000
+    /// How long running jobs get to finish once the process is told to stop, after up to 2 seconds for
+    /// open requests. Docker kills a container 10 seconds after asking, so raise its limit with this one.
+    pub finish_ms: u64 = 7_000
 }
 
-/// Serves your `Pages` until the process ends:
+/// Serves your `Pages` until the process is told to stop (Ctrl-C, or SIGTERM from a host). It then
+/// takes no new work, gives running jobs `finish_ms` to end, and exits.
 ///
-///     provide { std.sys.Host, std.tasks.PoolTasks, hyper.Channels.Live, Site } { hyper.serve(8099)? }
+///     provide { std.sys.Host, std.tasks.PoolTasks, hyper.Live, Site } { hyper.serve(8099)? }
 pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
-    needs { Pages, Channels, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.tasks.Tasks }
+    needs { Pages, Channels, Background, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     // Report a bad list before opening the port.
     let b = http.RouterBuilder.new()
     add_routes(mut b)?
     let _ = b.compile()?
+    let problem = job_problem()
+    if problem != "" { fail http.RouteConflict.InvalidPattern { index: 0, path: "jobs", reason: problem } }
     let run = hyper.dev.run_id()
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: options.workers })?
     defer pool.release()
-    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: options.addr, port, max_conns: options.connections })?
+    let signals = std.sys.Signals.open([.Int, .Term])?
+    defer signals.close() ?? ()
+    let (server, handle) = http.BoundServer.bind(http.ServerConfig { addr: options.addr, port, max_conns: options.connections, drain_ms: DRAIN_MS })?
     defer handle.release()
     Channels.attach(handle)
+    Background.listed(job_names())
     let ended: Option<()> = provide { Hub, Work(run) } {
         scope {
             let pages = fork { pool.run() }
-            let ended: Option<()> = provide { http.WorkerLane.FromPool(pool), Front(run), http.Ticker.None, http.PipeLane.None } { try server.run() }
+            let jobs = fork { job_workers(options.jobs) }
+            let ended: Option<()> = provide { http.WorkerLane.FromPool(pool), Front(run), http.Ticker.None, http.PipeLane.None } { try server.run_on_signals(signals) }
             pool.close()
+            Background.close()
+            finish_jobs(options.finish_ms)
+            jobs.join_ok()
             pages.join_ok()
             ended
         }
     }
     if ended is .None { fail std.sys.io(.Other { code: 0 }, "the server stopped") }
+}
+
+/// Waits for running jobs, and ends the process if they take too long: a thread can't be stopped.
+priv fn finish_jobs(limit_ms: u64) needs { Background, std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let waited: u64 = 0
+    while Background.busy() > 0 {
+        if waited >= limit_ms {
+            std.sys.Stdio.eprintln("hyper: stopped with ${Background.busy()} jobs unfinished")
+            std.sys.Process.exit(0)
+        }
+        std.time.sleep(std.time.millis(20))
+        waited += 20
+    }
 }

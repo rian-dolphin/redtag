@@ -1,0 +1,87 @@
+namespace hyper
+
+@derive(std.Json, hyper.Job)
+struct Greet { who: str, n: u64 }
+@derive(std.Json, hyper.Job)
+struct Again { left: u64 }
+@derive(std.Json, hyper.Job)
+struct Unlisted { x: u64 }
+
+shareable service Log {
+    fn add(line: str)
+    fn all() -> str
+}
+layer Log.Memory: Log {
+    let lines: std.sync.Shared<std.sync.Mutex<Vec<str>>> = std.sync.Shared.new_mutex<Vec<str>>([])
+    fn add(line: str) { std.sync.Shared.with_mutex(lines, { mut v => v.push(line.clone()) }) }
+    fn all() -> str { std.sync.Shared.with_mutex(lines, { mut v => std.text.join(v, " ") }) }
+}
+
+fn greet(job: Greet) needs { Log } { Log.add("${job.who}${job.n}") }
+/// A job can start another.
+fn again(job: Again) needs { Log, Background } {
+    Log.add("left${job.left}")
+    if job.left > 0 { let _ = hyper.start(Again { left: job.left - 1 }) }
+}
+fn press(_req: http.Request) -> Html needs { Background } { hyper.t("${hyper.start_once("k", Greet { who: "a \"q\" & é", n: 1 })}") }
+
+layer WithJobs: Pages needs { Log, Background } {
+    fn routes(mut r: Routes) { r.post("/press", press) }
+    fn jobs(mut j: Jobs) {
+        j.on(greet)
+        j.on(again)
+    }
+}
+
+layer Twofold: Pages needs { Log } {
+    fn routes(mut _r: Routes) {}
+    fn jobs(mut j: Jobs) {
+        j.on(greet)
+        j.on(greet)
+    }
+}
+
+test "a page starts a job, and its values arrive intact" {
+    provide { Log.Memory, Background.Live, WithJobs, App } {
+        assert hyper.run_jobs() == 0
+        let res = http.call(.Post, "/press")
+        assert std.bytes.to_str(res.body.as_bytes())? == "Started.Yes" && Log.all() == ""
+        assert hyper.run_jobs() == 1 && Log.all() == "a \"q\" & é1"
+    }
+}
+
+test "a keyed job runs once until it finishes" {
+    provide { Log.Memory, Background.Live, WithJobs } {
+        let _ = hyper.run_jobs()
+        assert hyper.start_once("chat-1", Greet { who: "a", n: 1 }) == .Yes && hyper.running("chat-1")
+        assert hyper.start_once("chat-1", Greet { who: "a", n: 2 }) == .AlreadyRunning
+        assert hyper.start_once("chat-2", Greet { who: "b", n: 1 }) == .Yes
+        assert hyper.run_jobs() == 2 && !hyper.running("chat-1") && Log.all() == "a1 b1"
+        assert hyper.start_once("chat-1", Greet { who: "a", n: 3 }) == .Yes
+    }
+}
+
+test "a job can start another" {
+    provide { Log.Memory, Background.Live, WithJobs } {
+        let _ = hyper.run_jobs()
+        let _ = hyper.start(Again { left: 2 })
+        assert hyper.run_jobs() == 3 && Log.all() == "left2 left1 left0"
+    }
+}
+
+test "too many waiting jobs are turned away, and an unlisted one is named" {
+    provide { Log.Memory, Background.Live, WithJobs } {
+        assert hyper.start(Greet { who: "a", n: 1 }) == .NotListed
+        let _ = hyper.run_jobs()
+        assert hyper.start(Unlisted { x: 1 }) == .NotListed
+        for i in 0..1000u64 { assert hyper.start(Greet { who: "a", n: i }) == .Yes }
+        assert hyper.start_once("late", Greet { who: "a", n: 0 }) == .Full && !hyper.running("late")
+    }
+}
+
+test "listing a job twice is a problem" {
+    provide { Log.Memory, Background.Live } {
+        provide { WithJobs } { assert hyper.route_problem() == "" }
+        provide { Twofold } { assert hyper.route_problem().contains("listed twice") }
+    }
+}
