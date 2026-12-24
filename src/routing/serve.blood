@@ -22,9 +22,9 @@ priv layer Front(run: str): http.Exchange needs { Pages, Channels } {
     }
     /// The connection can only be given events from here on.
     fn on_send(meta: http.RequestMeta, mut head: http.ResponseHead) {
-        if (head.content_type() ?? "").starts_with("text/event-stream") { Channels.join(meta.request_id, meta.conn_id) }
+        if (head.content_type() ?? "").starts_with("text/event-stream") { Channels.join(meta.conn_id) }
     }
-    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { Channels.leave(meta.request_id, meta.conn_id) }
+    fn on_close(meta: http.RequestMeta, _reason: http.StreamCloseReason) { Channels.leave(meta.conn_id) }
 }
 
 /// The workers' side: runs a page, or finds which channel a live one should hear.
@@ -35,7 +35,7 @@ priv layer Work(run: str): http.WorkerHandler needs { Pages, Channels } {
             let res = r.out ?? missing_page(req, r.status)
             return .Reply(hyper.dev.with_script(move res, run))
         }
-        Channels.expect(meta.request_id, follow, req.header("Last-Event-ID") ?? "")
+        Channels.expect(meta.conn_id, follow, req.header("Last-Event-ID") ?? "")
         // Nginx buffers responses unless told not to.
         let head = http.ResponseHead.sse()
         head = (try http.ResponseHead.with_header(head.clone(), "X-Accel-Buffering", "no")).ok() ?? head
