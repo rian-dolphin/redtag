@@ -62,10 +62,15 @@ priv fn open_into(mut b: Builder, tag: str, at: Attrs) {
     b.lit(">")
 }
 
+/// A letter, then letters, digits or `-`, and never `script` or `style`, whose contents aren't text.
 priv fn tag_ok(tag: str) -> bool {
-    let probe = http.HtmlBuf.new()
-    probe.open(tag, [])
-    probe.finish().as_str().len() > 0
+    if tag.len() == 0 { return false }
+    for i in 0..tag.len() {
+        let c = std.text.ascii_lower(tag.byte(i))
+        let letter = c >= 'a' && c <= 'z'
+        if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '-')) { return false }
+    }
+    !std.text.eq_ignore_ascii_case(tag, "script") && !std.text.eq_ignore_ascii_case(tag, "style")
 }
 
 pub fn div(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("div", kids, at) }

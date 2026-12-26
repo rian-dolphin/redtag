@@ -4,7 +4,7 @@ Each release lists the Blood version it was tested with. Before 1.0, any release
 
 ## Unreleased
 
-Blood 0.0.22.
+Blood 0.0.23.
 
 - Hyperblood is now Redtag, because another Blood framework is called hyper-blood. The package and prefix `hyper` are now `redtag`, blocked values show as `redtag-blocked`, and the repository moved to `rian-dolphin/redtag`.
 - Added sign-in sessions: `redtag.sign_in`, `redtag.signed_in`, `redtag.sign_out`, `redtag.sign_out_everywhere` and values that last until sign-out, kept by `redtag.Sessions.Folder`.
@@ -13,6 +13,7 @@ Blood 0.0.22.
 - `redtag.document` turns off htmx's saved copies of pages, unless given `htmx_history: true`.
 - Added `ServeOptions.waiting`: up to 1,000 requests can be running or waiting before the answer is 503.
 - `redtag.serve` starts the app again when it crashes. `ServeOptions.restart` turns that off, and `redtag.supervise` does it earlier in `main`.
+- `redtag.serve` says why it couldn't start, such as a taken port or a repeated route. Blood 0.0.23 prints only the error's name.
 - Added routing: `redtag.Pages`, `redtag.Routes` with mounts and guards, and typed addresses with `redtag.Path`.
 - Added `redtag.serve`, which runs pages on worker threads.
 - Added live updates: `Routes.live`, `redtag.follow` and `redtag.publish`. Channels remember recent events, so browsers catch up after a reload or a dropped connection.

@@ -25,7 +25,9 @@ serving "not back after the system killed the app"
 [ "$(grep -c 'the app crashed' "$log")" = 22 ] || fail "expected 22 restarts in the log"
 grep -q 'index 9 out of bounds' "$log" || fail "the log should say what crashed"
 
-if "$1" 2>/dev/null; then fail "a second copy should fail on the taken port"; fi
+second=$(mktemp)
+if "$1" 2>"$second"; then fail "a second copy should fail on the taken port"; fi
+grep -q 'port 8098 is already in use' "$second" || fail "it should say that the port is taken"
 
 kill -TERM $parent
 wait $parent || fail "SIGTERM should end it cleanly"

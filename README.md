@@ -5,7 +5,7 @@
 HTML-first web apps in [Blood](https://github.com/anomalyco/blood): render on the server, swap fragments with [htmx](https://htmx.org), add JavaScript only where you want it.
 
 > [!WARNING]
-> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.22**.
+> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.23**.
 
 ```rust
 fn post_list(posts: Vec<Post>) -> redtag.Html {
@@ -225,7 +225,7 @@ A crash still drops every open request, live connection and running job, so avoi
 Worth knowing:
 
 - **The request that crashed is never sent again**, so a payment can't run twice.
-- **If the app can't start at all**, for example because the port is taken, it exits with an error and leaves the rest to your host. If it worked before, it keeps trying, up to 5 seconds apart.
+- **If the app can't start at all**, for example because the port is taken, it says why, exits with an error and leaves the rest to your host. If it worked before, it keeps trying, up to 5 seconds apart.
 - **`main` runs in both processes** up to `redtag.serve`. If it opens something only one process may hold, call `if redtag.supervise() { return }` first.
 - **To leave restarts to your host**, pass `redtag.ServeOptions { restart: false }`. Check how often it will retry: some give up after a few crashes.
 - Under `blood run -- dev`, a crash waits for your next edit instead.
@@ -284,7 +284,7 @@ In a project made with `blood new myapp`, set `package.blood` to:
 Package {
     name: "myapp"
     entry: "myapp.main"
-    toolchain: "0.0.22"
+    toolchain: "0.0.23"
     deps: [
         Dep { name: "redtag", source: .Git { url: "https://github.com/rian-dolphin/redtag.git", branch: "main" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

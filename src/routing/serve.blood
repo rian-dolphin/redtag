@@ -78,12 +78,40 @@ pub fn serve(port: u16, options: ServeOptions = ServeOptions {})
     fails { std.sys.IoError, http.RouteConflict, http.WorkerLimitExceeded }
 {
     if options.restart && supervise() { return }
-    // Report a bad list before opening the port.
+    // Blood prints only the name of an error that leaves `main`, so say what went wrong here.
+    try { check_lists()? } catch {
+        problem => {
+            std.sys.Stdio.eprintln("redtag: bad route or job: $problem")
+            fail problem
+        }
+    }
+    try { serve_app(port, options)? } catch {
+        std.sys.IoError { path, kind } => {
+            std.sys.Stdio.eprintln(if port_taken(kind) { "redtag: port $port is already in use" } else { "redtag: couldn't serve: $path: $kind" })
+            fail std.sys.io(kind, path)
+        }
+        err => fail err
+    }
+}
+
+/// Finds a bad list before the port is opened.
+priv fn check_lists() needs { Pages } fails { http.RouteConflict } {
     let b = http.RouterBuilder.new()
     add_routes(mut b)?
     let _ = b.compile()?
     let problem = job_problem()
     if problem != "" { fail http.RouteConflict.InvalidPattern { index: 0, path: "jobs", reason: problem } }
+}
+
+/// `EADDRINUSE`, which is 48 on macOS and 98 on Linux.
+priv fn port_taken(kind: std.sys.IoKind) -> bool {
+    match kind { .Other { code } => code == (if std.os.linux() { 98 } else { 48 }), _ => false }
+}
+
+priv fn serve_app(port: u16, options: ServeOptions)
+    needs { Pages, Channels, Background, std.sys.Net, std.sys.Poll, std.sys.Clock, std.sys.Env, std.sys.Signals, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.sys.IoError, http.WorkerLimitExceeded }
+{
     let run = redtag.dev.run_id()
     let pool = http.WorkerPool.new(http.WorkerConfig { workers: options.workers, offload: http.OffloadOptions { max_in_flight: options.waiting } })?
     defer pool.release()

@@ -16,7 +16,7 @@ pub fn respond(req: http.Request, body: Html, layout: Html -> Html, status: u16 
 
 /// Answers with `body` exactly as it is.
 pub fn reply(move body: Html, status: u16 = 200) -> http.Response {
-    http.Response.html(status, http.SafeHtml.raw_trusted(body.into_str()))
+    http.Response.html(status, html.Html.raw_trusted(body.into_str()))
 }
 
 /// One query-string value, or "" when it is missing.

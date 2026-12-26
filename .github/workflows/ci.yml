@@ -22,8 +22,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
-      # Installs the version pinned in workspace.blood. The commit is Blood v0.0.22.
-      - uses: anomalyco/blood/.github/actions/setup-blood@0d07ddcf89721ce27cff19f8a346029fc0f28937
+      # Installs the version pinned in workspace.blood. The commit is Blood v0.0.23.
+      - uses: anomalyco/blood/.github/actions/setup-blood@f3fc22cb0beab5bef698feaf274a7d472deb61af
       - run: blood pkg fetch
       - run: blood check
       - run: blood test

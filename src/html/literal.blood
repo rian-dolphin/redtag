@@ -24,7 +24,7 @@ pub fn raw(move s: str) -> Html { Html { text: s } }
 
 /// `s` as escaped page text.
 pub fn t(s: str) -> Html {
-    let b = http.HtmlBuf.new()
+    let b = html.Buffer.new()
     b.text(s)
     raw(b.finish().into_str())
 }
@@ -56,7 +56,7 @@ priv enum Place {
 
 /// The builder behind `redtag.html"..."`.
 pub struct Builder {
-    priv buf: http.HtmlBuf
+    priv buf: html.Buffer
     priv place: Place
     priv quote: u8
     priv tag: str
@@ -76,12 +76,12 @@ pub fn redtag.html.begin(holes: u64, static_bytes: u64) -> Builder {
 }
 
 priv fn new_builder(cap: u64) -> Builder {
-    Builder { buf: http.HtmlBuf.with_capacity(cap), place: .Text, quote: 0, tag: "", attr: "", value: "", tail: "" }
+    Builder { buf: html.Buffer.with_capacity(cap), place: .Text, quote: 0, tag: "", attr: "", value: "", tail: "" }
 }
 
 /// Appends literal markup and tracks where it ends.
 pub fn Builder.lit(mut b: Builder, s: str) {
-    b.buf.raw(s)
+    b.buf.raw_trusted(s)
     for i in 0..s.len() { step(mut b, s.byte(i)) }
 }
 
@@ -189,7 +189,7 @@ priv fn url_attr(name: str) -> bool {
 }
 
 priv fn safe_url(s: str) -> bool {
-    let b = http.HtmlBuf.new()
+    let b = html.Buffer.new()
     b.attr_url("href", s)
 }
 
@@ -199,22 +199,22 @@ priv fn write_text(mut b: Builder, s: str) {
         .Quoted => {
             let whole = "${b.value}$s"
             if code_attr(b.attr) || (url_attr(b.attr) && !safe_url(whole)) {
-                b.buf.raw(BLOCKED)
+                b.buf.raw_trusted(BLOCKED)
                 b.value.push(BLOCKED)
             } else {
                 b.buf.text(s)
                 b.value = whole
             }
         }
-        _ => b.buf.raw(BLOCKED)
+        _ => b.buf.raw_trusted(BLOCKED)
     }
 }
 
 /// Markup goes in page text only: in a tag, an attribute, a script or a style it is refused.
 priv fn write_html(mut b: Builder, h: Html) {
     match b.place {
-        .Text => b.buf.raw(h.text)
-        _ => b.buf.raw(BLOCKED)
+        .Text => b.buf.raw_trusted(h.text)
+        _ => b.buf.raw_trusted(BLOCKED)
     }
 }
 
@@ -226,7 +226,7 @@ pub fn code(move s: str) -> Code { Code { text: s } }
 
 impl Part for Code {
     fn write(x: Code, mut b: Builder) {
-        if b.place is .RawText { b.buf.raw(x.text) } else { b.buf.raw(BLOCKED) }
+        if b.place is .RawText { b.buf.raw_trusted(x.text) } else { b.buf.raw_trusted(BLOCKED) }
     }
 }
 
@@ -248,6 +248,6 @@ impl Part for Flag {
         if !x.on { return }
         let ok = b.place is .Tag && x.name.len() > 0 && !code_attr(std.text.ascii_lower_str(x.name))
         for i in 0..x.name.len() { if !http.is_tchar(x.name.byte(i)) { ok = false } }
-        if ok { b.buf.raw(x.name) } else { b.buf.raw(BLOCKED) }
+        if ok { b.buf.raw_trusted(x.name) } else { b.buf.raw_trusted(BLOCKED) }
     }
 }

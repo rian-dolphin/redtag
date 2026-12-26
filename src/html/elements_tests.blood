@@ -14,3 +14,13 @@ test "an attribute name that could break out of the tag is dropped" {
 test "void elements have no closing tag" {
     assert redtag.input(id: "q", extra: [("name", "q")]).as_str() == "<input id=\"q\" name=\"q\">"
 }
+
+test "any plain element name works, and nothing else" {
+    let names: Vec<str> = ["select", "template", "svg", "textarea", "h1", "my-card", "DIV"]
+    for i in 0..names.len() {
+        let tag = names[i].clone()
+        assert redtag.el(tag, []).as_str() == "<$tag></$tag>"
+    }
+    let bad: Vec<str> = ["", "1a", "-a", "a b", "a>", "a/", "Style", "SCRIPT", "\u{e9}"]
+    for i in 0..bad.len() { assert redtag.el(bad[i], []).as_str() == "redtag-blocked" }
+}
