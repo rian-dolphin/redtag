@@ -16,7 +16,8 @@ serving "it never started"
 [ "$(get /item/1)" = 2 ] || fail "a good page"
 
 for i in $(seq 20); do get /item/9 >/dev/null; serving "not back after crash $i"; done
-curl -s -m 5 -X POST "$url/job" >/dev/null
+# The job may crash the app before this request is answered.
+curl -s -m 5 -X POST "$url/job" >/dev/null || true
 sleep 0.5
 serving "not back after a job crashed"
 kill -9 "$(pgrep -P $parent)"

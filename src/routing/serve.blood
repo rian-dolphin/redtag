@@ -103,9 +103,8 @@ priv fn check_lists() needs { Pages } fails { http.RouteConflict } {
     if problem != "" { fail http.RouteConflict.InvalidPattern { index: 0, path: "jobs", reason: problem } }
 }
 
-/// `EADDRINUSE`, which is 48 on macOS and 98 on Linux.
 priv fn port_taken(kind: std.sys.IoKind) -> bool {
-    match kind { .Other { code } => code == (if std.os.linux() { 98 } else { 48 }), _ => false }
+    match kind { .Other { code } => code == std.os.EADDRINUSE, _ => false }
 }
 
 priv fn serve_app(port: u16, options: ServeOptions)
