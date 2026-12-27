@@ -2,9 +2,9 @@ namespace redtag
 
 @derive(std.Json, redtag.Job)
 struct Greet { who: str, n: u64 }
-@derive(std.Json, redtag.Job)
+@derive(Copy, std.Json, redtag.Job)
 struct Again { left: u64 }
-@derive(std.Json, redtag.Job)
+@derive(Copy, std.Json, redtag.Job)
 struct Unlisted { x: u64 }
 
 shareable service Log {

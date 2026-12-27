@@ -7,7 +7,7 @@ layer Users.ByHeader: Users { fn who(req: http.Request) -> Option<str> { req.hea
 @redtag.Path(at: "/papers/{exam}/{subject}/pack/{variant}")
 struct PackAt { exam: str, subject: str, variant: u64, page: Option<u64> }
 
-@derive(redtag.Path)
+@derive(Copy, redtag.Path)
 @redtag.Path(at: "/chat/{id}/delete")
 struct DeleteChatAt { id: u64 }
 

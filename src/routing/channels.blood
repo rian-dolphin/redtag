@@ -386,7 +386,7 @@ priv fn check_loop(todo: std.sync.Channel<http.ConnId>) needs { Pages, Channels 
 
 /// Hands the checkers every open live page each 15 seconds, until the server is `done`. A slow page
 /// holds up one checker, not the rest.
-priv fn keep_checking(done: std.sync.Atomic<bool>, room: u64) needs { Pages, Channels, std.sys.Clock, std.tasks.Tasks } {
+priv fn keep_checking(done: std.sync.Atomic<bool>, room: u64) needs { Pages, Channels, std.tasks.Tasks } {
     let todo = std.sync.Channel.new<http.ConnId>(room)
     defer std.sync.Channel.release(move todo)
     scope {

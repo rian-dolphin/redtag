@@ -261,7 +261,7 @@ redtag.document("My page", head, body)
 
 ## Escaping
 
-Holes are escaped for where they sit, by Blood's own [`html`](https://github.com/anomalyco/blood/tree/HEAD/pkg/html) package. If no value is safe there, it's left out, and a comment in the page source says so: `<!-- redtag-blocked: no value can go in event-attr -->`.
+Holes are escaped for where they sit, by Blood's own [`html`](https://github.com/anomalyco/blood/tree/HEAD/pkg/html) package. If no value is safe there, the value is left out and a comment in the page source says so. `<p onclick='$v'>` becomes `<p onclick=''><!-- redtag-blocked: no value can go in event-attr -->`.
 
 | Hole | Text or number | Markup (`Html`) |
 |---|---|---|
@@ -303,7 +303,7 @@ Package {
 }
 ```
 
-Then run `blood pkg lock`. The `caps` and `grants` lines are your approval for what the packages may access; an HTTP server needs them. There are no imports: write `redtag.` in front of Redtag's names.
+Then run `blood pkg lock`. The `caps` and `grants` lines are your approval for what the packages may access; an HTTP server needs them. There are no imports: write `redtag.` in front of Redtag's names. `html.`, as in `html.json(user)`, is Blood's package that Redtag uses, and works without adding it to `package.blood`.
 
 ## Development
 

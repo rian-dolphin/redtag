@@ -1,6 +1,6 @@
 namespace restarts
 
-@derive(std.Json, redtag.Job)
+@derive(Copy, std.Json, redtag.Job)
 struct Boom { at: u64 }
 
 fn pick(at: u64) -> u64 {
