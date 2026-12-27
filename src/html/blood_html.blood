@@ -1,0 +1,4 @@
+/// In `redtag`, `html.begin` means `redtag.html.begin`, so Blood's own is reached from here.
+namespace redtag.internal
+
+pub fn begin(holes: u64, static_bytes: u64) -> html.Interpolator { html.begin(holes, static_bytes) }

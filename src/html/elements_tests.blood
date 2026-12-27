@@ -3,7 +3,7 @@ namespace redtag
 test "elements take named attributes and escape them" {
     let card = redtag.div([redtag.t("a < b")], cls: "card", extra: [("data-x", "\"1\"")])
     assert card.as_str() == "<div class=\"card\" data-x=\"&quot;1&quot;\">a &lt; b</div>"
-    assert redtag.a([redtag.t("x")], href: "javascript:alert(1)").as_str() == "<a href=\"redtag-blocked\">x</a>"
+    assert redtag.a([redtag.t("x")], href: "javascript:alert(1)").as_str() == "<a href=\"about:invalid\">x</a><!-- redtag-blocked: unsafe URL -->"
     assert redtag.el("script", []).as_str() == "redtag-blocked"
 }
 
@@ -21,6 +21,6 @@ test "any plain element name works, and nothing else" {
         let tag = names[i].clone()
         assert redtag.el(tag, []).as_str() == "<$tag></$tag>"
     }
-    let bad: Vec<str> = ["", "1a", "-a", "a b", "a>", "a/", "Style", "SCRIPT", "\u{e9}"]
+    let bad: Vec<str> = ["", "1a", "-a", "a b", "a>", "a/", "Style", "SCRIPT", "plaintext", "\u{e9}"]
     for i in 0..bad.len() { assert redtag.el(bad[i], []).as_str() == "redtag-blocked" }
 }

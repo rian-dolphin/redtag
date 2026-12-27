@@ -29,10 +29,10 @@ priv fn put_always(mut b: Builder, name: str, value: str) {
     b.lit("\"")
 }
 
-/// `<tag ...>kids</tag>`. `tag` must be a plain element name, and not `script` or `style`.
+/// `<tag ...>kids</tag>`. `tag` must be a plain element name, and not `script`, `style`, `plaintext` or `frameset`.
 pub fn el(tag: str, kids: Vec<Html>, at: Attrs = Attrs {}) -> Html {
     if !tag_ok(tag) { return raw(BLOCKED.clone()) }
-    let b = new_builder(64)
+    let b = new_builder(1, 64)
     open_into(mut b, tag, at)
     b.val(kids)
     b.lit("</$tag>")
@@ -42,7 +42,7 @@ pub fn el(tag: str, kids: Vec<Html>, at: Attrs = Attrs {}) -> Html {
 /// `<tag ...>` with no children, for `input`, `img`, `br` and the like.
 pub fn void_el(tag: str, at: Attrs = Attrs {}) -> Html {
     if !tag_ok(tag) { return raw(BLOCKED.clone()) }
-    let b = new_builder(64)
+    let b = new_builder(1, 64)
     open_into(mut b, tag, at)
     b.finish()
 }
@@ -62,7 +62,7 @@ priv fn open_into(mut b: Builder, tag: str, at: Attrs) {
     b.lit(">")
 }
 
-/// A letter, then letters, digits or `-`, and never `script` or `style`, whose contents aren't text.
+/// A letter, then letters, digits or `-`, and none that change how the rest of the page is read.
 priv fn tag_ok(tag: str) -> bool {
     if tag.len() == 0 { return false }
     for i in 0..tag.len() {
@@ -70,7 +70,7 @@ priv fn tag_ok(tag: str) -> bool {
         let letter = c >= 'a' && c <= 'z'
         if !letter && (i == 0 || !((c >= '0' && c <= '9') || c == '-')) { return false }
     }
-    !std.text.eq_ignore_ascii_case(tag, "script") && !std.text.eq_ignore_ascii_case(tag, "style")
+    match std.text.ascii_lower_str(tag) { "script" | "style" | "plaintext" | "frameset" => false, _ => true }
 }
 
 pub fn div(kids: Vec<Html>, at: Attrs = Attrs {}) -> Html { el("div", kids, at) }

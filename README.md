@@ -261,20 +261,26 @@ redtag.document("My page", head, body)
 
 ## Escaping
 
-Holes are escaped for where they sit. If no value is safe there, the page shows `redtag-blocked` instead.
+Holes are escaped for where they sit, by Blood's own [`html`](https://github.com/anomalyco/blood/tree/HEAD/pkg/html) package. If no value is safe there, it's left out, and a comment in the page source says so: `<!-- redtag-blocked: no value can go in event-attr -->`.
 
-| Hole | Text | Markup (`Html`) |
+| Hole | Text or number | Markup (`Html`) |
 |---|---|---|
-| Page text | Escaped | Written as it is |
-| Quoted attribute | Escaped | Blocked |
-| URL attribute, such as `href` or `hx-get` | Relative, `http:`, `https:` and `mailto:` only | Blocked |
-| `on*`, `hx-on*`, `srcdoc`, unquoted attributes, inside a tag, comments | Blocked | Blocked |
-| `<script>` and `<style>` | Blocked | Blocked |
+| Page text, including in `<svg>`, `<select>` and `<template>` | Escaped | Written as it is |
+| `<title>` and `<textarea>` | Escaped | Left out |
+| Attribute | Escaped | Left out |
+| URL attribute, such as `href` or `src` | Relative, `http:`, `https:`, `mailto:` and `tel:` only; others become `about:invalid` | Left out |
+| Inside quotes in a `<script>` or `<style>` | Escaped | Left out |
+| `style` and `srcset` attributes, elsewhere in a `<script>` or `<style>` | Left out, see below | Left out |
+| `on*`, `hx-on*`, `@click`, inside a tag, comments | Left out | Left out |
 
-- `redtag.raw(s)` trusts `s` as markup. `redtag.code(s)` trusts it as the body of a `<script>` or `<style>`. Never pass either one user input.
+- **CSS values** need a type: `style='width: ${html.Css.Value.percent(40.0)}'`. There are others, such as `html.Css.Value.rgb`, and `html.Srcset` for `srcset`.
+- **Data for a script**: `<script>const user = ${html.json(user)}</script>`.
+- `redtag.raw(s)` trusts `s` as markup. `redtag.css(s)` and `redtag.js(s)` trust it as the body of a `<style>` or `<script>`. Never pass any of them user input.
 - `redtag.flag("selected", yes)` writes an attribute that has no value.
-- Text in `style` attributes and in attributes that htmx or other scripts evaluate, such as `hx-vals='js:...'`, is escaped as HTML but not checked as code.
+- **Finish what you open.** A piece of HTML that ends inside a tag, comment, `<script>`, `<style>`, `<svg>`, `<select>`, `<template>`, `<textarea>` or `<title>` is replaced with `redtag-blocked: broken HTML`. Other elements can be closed in a later piece.
 - Mistyped tags aren't caught.
+
+**Take care with htmx attributes.** htmx runs some values as code, and Redtag only escapes them as text. Never put user input in `hx-trigger`, or at the start of `hx-vals` or `hx-headers`, where `js:` would run. Addresses in `hx-get` and the like aren't checked either: htmx refuses other sites by default, so leave its `selfRequestsOnly` setting on.
 
 ## Install
 

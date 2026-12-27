@@ -21,6 +21,9 @@ Blood 0.0.23.
 - `redtag.serve` finishes open requests and running jobs when it is told to stop.
 - Added `redtag.Form`, `redtag.redirect` and `redtag.path_value`.
 - Added live reload: `redtag.dev.run`, started with `blood run -- dev`. The package now also needs the `.Env` and `.Stdio` capabilities.
+- `redtag.html"..."` now uses Blood's own `html` package for escaping. Values can go inside quotes in a script, in attributes without quotes, and can be any number type or `bool`. `style`, `srcset`, `ping` and `@click` attributes are now checked.
+- Refused values are left out, with a comment in the page source, instead of showing `redtag-blocked`. Numbers and text in a `style` attribute need a type such as `html.Css.Value.percent(40.0)`. Addresses in `hx-get` and similar are no longer checked.
+- `redtag.code` is now `redtag.css` or `redtag.js`. To give your own type an HTML form, implement `html.Render` instead of `redtag.Part`.
 - Removed `redtag.cdn.tailwind` and `redtag.cdn.basecoat`: Redtag doesn't favour a CSS framework. Put the tags in your page's `head` instead.
 
 ## 0.1.1 (2026-12-23)

@@ -15,7 +15,7 @@ test "script URLs are blocked, ordinary ones are kept" {
     let bad = "javascript:alert(1)"
     let good = "https://example.com/?a=1&b=2"
     let slug = "a:b"
-    assert redtag.html"<a href='$bad'>x</a>".as_str() == "<a href='redtag-blocked'>x</a>"
+    assert redtag.html"<a href='$bad'>x</a>".as_str() == "<a href='about:invalid'>x</a><!-- redtag-blocked: unsafe URL -->"
     assert redtag.html"<a href='$good'>x</a>".as_str() == "<a href='https://example.com/?a=1&amp;b=2'>x</a>"
     assert redtag.html"<a href='/blog/$slug'>x</a>".as_str() == "<a href='/blog/a:b'>x</a>"
 }
@@ -23,25 +23,59 @@ test "script URLs are blocked, ordinary ones are kept" {
 test "a script URL split over two holes is blocked" {
     let one = "java"
     let two = "script:alert(1)"
-    assert redtag.html"<a href='$one$two'>x</a>".as_str() == "<a href='javaredtag-blocked'>x</a>"
+    assert redtag.html"<a href='$one$two'>x</a>".as_str() == "<a href='about:invalid'>x</a><!-- redtag-blocked: unsafe URL -->"
 }
 
-test "places no text is safe in are blocked" {
+test "a value is left out where none is safe, and the page source says so" {
     let v = "alert(1)"
-    assert redtag.html"<p onclick='$v'>".as_str() == "<p onclick='redtag-blocked'>"
-    assert redtag.html"<p title=$v>".as_str() == "<p title=redtag-blocked>"
-    assert redtag.html"<p $v>".as_str() == "<p redtag-blocked>"
-    assert redtag.html"<script>$v</script>$v".as_str() == "<script>redtag-blocked</script>alert(1)"
-    assert redtag.html"<!-- $v -->$v".as_str() == "<!-- redtag-blocked -->alert(1)"
+    let n: u64 = 40
+    let no = "redtag-blocked: no value can go in"
+    assert redtag.html"<p onclick='$v'>".as_str() == "<p onclick=''><!-- $no event-attr -->"
+    assert redtag.html"<p hx-on:click='$v'>".as_str() == "<p hx-on:click=''><!-- $no js-expr-attr -->"
+    assert redtag.html"<p @click='$v'>".as_str() == "<p @click=''><!-- $no js-expr-attr -->"
+    assert redtag.html"<p style='width: ${n}%'>".as_str() == "<p style='width: %'><!-- $no style-attr -->"
+    assert redtag.html"<script>let a = $v</script>".as_str() == "<script>let a = </script><!-- $no raw-script -->"
+    assert redtag.html"<p $v>".as_str().ends_with("<!-- $no attr-list -->")
+    assert redtag.html"<!-- $v -->$v".as_str() == "<!--  -->alert(1)<!-- $no comment -->"
 }
 
-test "markup is blocked inside an attribute" {
-    assert redtag.html"<p title='${redtag.raw("'><b>")}'>".as_str() == "<p title='redtag-blocked'>"
+test "text is escaped in an unquoted attribute and inside a script's quotes" {
+    let v = "a b>\"'</script>"
+    assert redtag.html"<p class=$v>".as_str() == "<p class=a&#32;b&gt;&quot;&#39;&lt;/script&gt;>"
+    assert redtag.html"<script>let a = '$v'</script>".as_str() == "<script>let a = 'a b\\u003e\\u0022\\u0027\\u003c\\u002fscript\\u003e'</script>"
+}
+
+test "HTML left open where nothing could safely follow is replaced" {
+    assert redtag.html"<p>a</p><script>".as_str().starts_with("redtag-blocked: broken HTML")
+    assert redtag.html"<svg><g>".as_str().starts_with("redtag-blocked: broken HTML")
+    assert redtag.html"<div class='a'>".as_str() == "<div class='a'>"
+    assert redtag.html"".as_str() == ""
+}
+
+test "a visitor's text never reaches the message about it" {
+    let v = "javascript:--><script>alert(1)</script>"
+    let page = redtag.html"<a href='$v' onclick='$v'>x</a>"
+    assert !page.as_str().contains("alert")
+}
+
+test "markup goes in page text, svg, select and template, and nowhere else" {
+    let x = redtag.raw("<b>")
+    assert redtag.html"<select>$x</select>".as_str() == "<select><b></select>"
+    assert redtag.html"<svg>$x</svg>".as_str() == "<svg><b></svg>"
+    assert redtag.html"<template>$x</template>".as_str() == "<template><b></template>"
+    assert !redtag.html"<p title='$x'>".as_str().contains("<b>")
+    assert !redtag.html"<title>$x</title>".as_str().contains("<b>")
+    assert !redtag.html"<script>'$x'</script>".as_str().contains("<b>")
 }
 
 test "trusted code goes in style and script only" {
-    assert redtag.html"<style>${redtag.code("a > b{}")}</style>".as_str() == "<style>a > b{}</style>"
-    assert redtag.html"<p>${redtag.code("a > b{}")}</p>".as_str() == "<p>redtag-blocked</p>"
+    assert redtag.html"<style>${redtag.css("a > b{}")}</style>".as_str() == "<style>a > b{}</style>"
+    assert redtag.html"<script>${redtag.js("a > b")}</script>".as_str() == "<script>a > b</script>"
+    assert redtag.html"<p>${redtag.css("a > b{}")}</p>".as_str() == "<p>a &gt; b{}</p>"
+}
+
+test "Blood's CSS values can go in a style" {
+    assert redtag.html"<p style='width: ${html.Css.Value.percent(40.0)}'>".as_str() == "<p style='width: 40%'>"
 }
 
 test "lists, options, numbers and flags" {
