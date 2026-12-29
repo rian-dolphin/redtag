@@ -5,7 +5,7 @@
 HTML-first web apps in [Blood](https://github.com/anomalyco/blood): render on the server, swap fragments with [htmx](https://htmx.org), add JavaScript only where you want it.
 
 > [!WARNING]
-> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.25**.
+> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.26**.
 
 ```rust
 fn post_list(posts: Vec<Post>) -> redtag.Html {
@@ -290,10 +290,11 @@ In a project made with `blood new myapp`, set `package.blood` to:
 Package {
     name: "myapp"
     entry: "myapp.main"
-    toolchain: "0.0.25"
+    toolchain: "0.0.26"
     deps: [
         Dep { name: "redtag", source: .Git { url: "https://github.com/rian-dolphin/redtag.git", branch: "main" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }
+        Dep { name: "html", source: .Blood, caps: [] }
     ]
     grants: [
         Grant { via: ["http", "schedule"], caps: [.Clock] }
@@ -303,7 +304,7 @@ Package {
 }
 ```
 
-Then run `blood pkg lock`. The `caps` and `grants` lines are your approval for what the packages may access; an HTTP server needs them. There are no imports: write `redtag.` in front of Redtag's names. `html.`, as in `html.json(user)`, is Blood's package that Redtag uses, and works without adding it to `package.blood`.
+Then run `blood pkg lock`. The `caps` and `grants` lines are your approval for what the packages may access; an HTTP server needs them. There are no imports: write `redtag.` in front of Redtag's names. `http.` and `html.`, as in `html.json(user)`, are Blood's own packages. List each one you use in `deps`, even though Redtag uses it too.
 
 ## Development
 

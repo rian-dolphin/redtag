@@ -116,21 +116,21 @@ priv fn Routes.under(r: Routes, path: str) -> str {
 }
 
 /// Lists a page for any method.
-pub fn Routes.on<A: Input, R: Reply>(mut r: Routes, method: http.Method, path: str, page: A -> R) {
+pub fn Routes.on<A: Input, R: Reply + std.Storable>(mut r: Routes, method: http.Method, path: str, page: A -> R) {
     let full = r.under(path)
     if !r.turn(method, full, A.takes()) { return }
     let .Some(req) = std.mem.replace(mut r.req, .None) else { return }
-    if A.read(req) is .Some(input) { r.out = R.reply(page(input)) }
+    if A.read(req) is .Some(input) { r.out = Reply.reply<R>(page(input)) }
 }
 
-pub fn Routes.get<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Get, path, page) }
-pub fn Routes.post<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Post, path, page) }
-pub fn Routes.put<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Put, path, page) }
-pub fn Routes.patch<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Patch, path, page) }
-pub fn Routes.delete<A: Input, R: Reply>(mut r: Routes, path: str, page: A -> R) { r.on(.Delete, path, page) }
+pub fn Routes.get<A: Input, R: Reply + std.Storable>(mut r: Routes, path: str, page: A -> R) { r.on(.Get, path, page) }
+pub fn Routes.post<A: Input, R: Reply + std.Storable>(mut r: Routes, path: str, page: A -> R) { r.on(.Post, path, page) }
+pub fn Routes.put<A: Input, R: Reply + std.Storable>(mut r: Routes, path: str, page: A -> R) { r.on(.Put, path, page) }
+pub fn Routes.patch<A: Input, R: Reply + std.Storable>(mut r: Routes, path: str, page: A -> R) { r.on(.Patch, path, page) }
+pub fn Routes.delete<A: Input, R: Reply + std.Storable>(mut r: Routes, path: str, page: A -> R) { r.on(.Delete, path, page) }
 
 /// Lists a page whose address is a `redtag.Path` type, for any method.
-pub fn Routes.on_at<P: Path, R: Reply>(mut r: Routes, method: http.Method, page: (http.Request, P) -> R) {
+pub fn Routes.on_at<P: Path, R: Reply + std.Storable>(mut r: Routes, method: http.Method, page: (http.Request, P) -> R) {
     let path = P.pattern()
     let problem = if r.prefix != "" && !path.starts_with(r.prefix) {
         "it is listed under ${r.prefix}, so its address should start with that"
@@ -138,24 +138,24 @@ pub fn Routes.on_at<P: Path, R: Reply>(mut r: Routes, method: http.Method, page:
     if !r.turn(method, path, .None, false, problem) { return }
     let .Some(req) = std.mem.replace(mut r.req, .None) else { return }
     match (try P.read(req)) {
-        .Ok(at) => r.out = R.reply(page(req, at))
+        .Ok(at) => r.out = Reply.reply<R>(page(req, at))
         .Err(e) => r.status = if e.in_path { 404 } else { 400 }
     }
 }
 
-pub fn Routes.at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Get, page) }
-pub fn Routes.post_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Post, page) }
-pub fn Routes.put_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Put, page) }
-pub fn Routes.patch_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Patch, page) }
-pub fn Routes.delete_at<P: Path, R: Reply>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Delete, page) }
+pub fn Routes.at<P: Path, R: Reply + std.Storable>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Get, page) }
+pub fn Routes.post_at<P: Path, R: Reply + std.Storable>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Post, page) }
+pub fn Routes.put_at<P: Path, R: Reply + std.Storable>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Put, page) }
+pub fn Routes.patch_at<P: Path, R: Reply + std.Storable>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Patch, page) }
+pub fn Routes.delete_at<P: Path, R: Reply + std.Storable>(mut r: Routes, page: (http.Request, P) -> R) { r.on_at(.Delete, page) }
 
 /// Lists an address the browser keeps open to hear a channel (see `redtag.follow`). `page` says which
 /// channel, and it can return `.None` to show the 404 page instead.
-pub fn Routes.live<A: Input, L: Listen>(mut r: Routes, path: str, page: A -> L) {
+pub fn Routes.live<A: Input, L: Listen + std.Storable>(mut r: Routes, path: str, page: A -> L) {
     let full = r.under(path)
     if !r.turn(.Get, full, A.takes(), true) { return }
     let .Some(req) = std.mem.replace(mut r.req, .None) else { return }
-    if A.read(req) is .Some(input) { r.follow = L.listen(page(input)) }
+    if A.read(req) is .Some(input) { r.follow = Listen.listen<L>(page(input)) }
 }
 
 /// Puts `prefix` in front of the paths listed in `body`.
