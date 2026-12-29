@@ -77,8 +77,11 @@ fn app_path(build_no: u64) -> str {
 }
 
 /// Builds `entry` into `out`, with errors going straight to the terminal.
-fn build(entry: str, out: str) -> bool needs { std.sys.Process, std.sys.Stdio } {
+fn build(entry: str, out: str) -> bool needs { std.sys.Process, std.sys.Env, std.sys.Stdio } {
     let cmd = std.sys.command("blood")
+    // Blood sets this to stay on one version. Cleared, the build reads the app's own version again,
+    // which may not be the default one.
+    cmd.env = .Some(redtag.internal.env_with("BLOOD_TOOLCHAIN_ACTIVE", ""))
     cmd.args = ["build", "--dev", entry.clone(), "-o", out.clone()]
     cmd.stdout = .Null
     cmd.stderr = .Inherit
