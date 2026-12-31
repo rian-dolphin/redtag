@@ -4,7 +4,7 @@ Each release lists the Blood version it was tested with. Before 1.0, any release
 
 ## Unreleased
 
-Blood 0.0.26.
+Blood 0.0.28.
 
 - Hyperblood is now Redtag, because another Blood framework is called hyper-blood. The package and prefix `hyper` are now `redtag`, blocked values show as `redtag-blocked`, and the repository moved to `rian-dolphin/redtag`.
 - Added sign-in sessions: `redtag.sign_in`, `redtag.signed_in`, `redtag.sign_out`, `redtag.sign_out_everywhere` and values that last until sign-out, kept by `redtag.Sessions.Folder`.
@@ -25,6 +25,7 @@ Blood 0.0.26.
 - Refused values are left out, with a comment in the page source, instead of showing `redtag-blocked`. Numbers and text in a `style` attribute need a type such as `html.Css.Value.percent(40.0)`. Addresses in `hx-get` and similar are no longer checked.
 - `redtag.code` is now `redtag.css` or `redtag.js`. To give your own type an HTML form, implement `html.Render` instead of `redtag.Part`.
 - Blood now needs every package you name listed in `deps`, so an app that writes `html.` must add `html`.
+- Each `Grant` in an app's `package.blood` now needs `source: .Blood`.
 - A generic function of yours that passes its page's return type on to `r.get` and the like now needs `R: redtag.Reply + std.Storable`.
 - Removed `redtag.cdn.tailwind` and `redtag.cdn.basecoat`: Redtag doesn't favour a CSS framework. Put the tags in your page's `head` instead.
 
