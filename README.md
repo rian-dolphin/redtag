@@ -5,7 +5,7 @@
 HTML-first web apps in [Blood](https://github.com/anomalyco/blood): render on the server, swap fragments with [htmx](https://htmx.org), add JavaScript only where you want it.
 
 > [!WARNING]
-> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.28**.
+> Experimental. Blood is pre-alpha and changes without backward compatibility. This version is for Blood **0.0.30**.
 
 ```rust
 fn post_list(posts: Vec<Post>) -> redtag.Html {
@@ -290,7 +290,7 @@ In a project made with `blood new myapp`, set `package.blood` to:
 Package {
     name: "myapp"
     entry: "myapp.main"
-    toolchain: "0.0.28"
+    toolchain: "0.0.30"
     deps: [
         Dep { name: "redtag", source: .Git { url: "https://github.com/rian-dolphin/redtag.git", branch: "main" }, caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio] }
         Dep { name: "http", source: .Blood, caps: [.Clock, .Fs, .Net, .Process, .Random, .Scheduler] }

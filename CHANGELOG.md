@@ -4,7 +4,7 @@ Each release lists the Blood version it was tested with. Before 1.0, any release
 
 ## Unreleased
 
-Blood 0.0.28.
+Blood 0.0.30.
 
 - Hyperblood is now Redtag, because another Blood framework is called hyper-blood. The package and prefix `hyper` are now `redtag`, blocked values show as `redtag-blocked`, and the repository moved to `rian-dolphin/redtag`.
 - Added sign-in sessions: `redtag.sign_in`, `redtag.signed_in`, `redtag.sign_out`, `redtag.sign_out_everywhere` and values that last until sign-out, kept by `redtag.Sessions.Folder`.
